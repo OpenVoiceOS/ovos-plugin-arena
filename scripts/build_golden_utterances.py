@@ -48,13 +48,37 @@ WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
 # another profiled language by a wide margin.
 COMMON_WORDS = {
     "en": frozenset(
-        "a an and are as at be been but by can could did do does for from had has have he her hers him his i if in into is it its me my no not of on or our she so than that the their them there these they this to was we were what when where which who will with would you your".split()
+        (
+            "a an and are as at be been but by can could did do does for from "
+            "had has have he her hers him his i if in into is it its me my no "
+            "not of on or our she so than that the their them there these they "
+            "this to was we were what when where which who will with would you "
+            "your"
+        ).split()
     ),
     "fi": frozenset(
-        "ja on ei en et emme ette eivät se tämä tuo nämä nuo joka mikä mitä kuka kun jos mutta tai koska niin myös vain vielä jo nyt sitten täällä tuolla minä sinä hän me te he minun sinun hänen meidän teidän heidän minua sinua häntä meitä teitä heitä minut sinut hänet meidät teidät heidät minulle sinulle hänelle meille teille heille minulla sinulla hänellä meillä teillä heillä minussa sinussa hänessä meissä teissä heissä minusta sinusta hänestä meistä teistä heistä kaikki paljon vähän hyvä olen olet olemme olette ovat oli olivat".split()
+        (
+            "ja on ei en et emme ette eivät se tämä tuo nämä nuo joka mikä mitä "
+            "kuka kun jos mutta tai koska niin myös vain vielä jo nyt sitten "
+            "täällä tuolla minä sinä hän me te he minun sinun hänen meidän "
+            "teidän heidän minua sinua häntä meitä teitä heitä minut sinut "
+            "hänet meidät teidät heidät minulle sinulle hänelle meille teille "
+            "heille minulla sinulla hänellä meillä teillä heillä minussa "
+            "sinussa hänessä meissä teissä heissä minusta sinusta hänestä "
+            "meistä teistä heistä kaikki paljon vähän hyvä olen olet olemme "
+            "olette ovat oli olivat"
+        ).split()
     ),
     "sv": frozenset(
-        "och att det som på är för med av till den ett en jag du han hon vi ni de mig dig sig min din hans hennes vår er deras inte också mycket kan ska vill har hade var blir blivit nu här där när hur vad vem varför om så än men eller utan under över mellan genom mot från efter före alla någon något ingenting varje samma annan andra första sista två tre många lite mer mest mindre minst i upp ut bort hem hit dit sedan då".split()
+        (
+            "och att det som på är för med av till den ett en jag du han hon "
+            "vi ni de mig dig sig min din hans hennes vår er deras inte också "
+            "mycket kan ska vill har hade var blir blivit nu här där när hur "
+            "vad vem varför om så än men eller utan under över mellan genom "
+            "mot från efter före alla någon något ingenting varje samma annan "
+            "andra första sista två tre många lite mer mest mindre minst i upp "
+            "ut bort hem hit dit sedan då"
+        ).split()
     ),
 }
 
