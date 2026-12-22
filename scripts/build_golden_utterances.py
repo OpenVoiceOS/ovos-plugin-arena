@@ -104,7 +104,12 @@ def normalize_row(row: dict, repo: str, path: str, file_locale: str | None) -> d
     utterance = row.get("utterance")
     intent_label = row.get("intent_label")
 
-    if not skill_id or not utterance or not intent_label:
+    if (
+        not skill_id
+        or not isinstance(utterance, str)
+        or not utterance
+        or not intent_label
+    ):
         return None
 
     lang = row.get("lang") or file_locale or "en-US"

@@ -6,8 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).parent.parent
 MODULE_PATH = ROOT / "scripts" / "build_golden_utterances.py"
 
@@ -118,7 +116,6 @@ def test_build_does_not_report_matching_locale_content(tmp_path, monkeypatch, ca
     assert "LOCALE CONTENT WARNINGS" not in captured.err
 
 
-@pytest.mark.xfail(strict=True, raises=AttributeError, reason="OpenVoiceOS/ovos-plugin-arena#259")
 def test_build_skips_non_string_utterance(tmp_path, monkeypatch):
     files = [
         (
