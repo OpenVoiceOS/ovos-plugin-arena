@@ -6,8 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).parent.parent
 MODULE_PATH = ROOT / "scripts" / "build_golden_utterances.py"
 
@@ -72,11 +70,6 @@ def _run_build(monkeypatch, tmp_path, files):
     return build_golden_utterances.main(["--out", str(tmp_path / "out")])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="OpenVoiceOS/ovos-plugin-arena#212",
-)
 def test_build_reports_finnish_rows_under_swedish_locale(tmp_path, monkeypatch, capsys):
     files = [
         (
