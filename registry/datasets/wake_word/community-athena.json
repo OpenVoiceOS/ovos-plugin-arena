@@ -1,12 +1,12 @@
 {
   "dataset_id": "community-athena",
   "display_name": "Community recordings — “athena”",
-  "summary": "Recordings of people saying “athena” to their own microphones, contributed by the OVOS community, used as the clips a detector must wake on. The clips it must ignore are pooled from a shared not-wake-word collection of speech, music, environmental sounds and ambient noise, so the false-alarm figure spans many scenarios. The clips carry real room acoustics and real microphone variation rather than synthesis, though the number of contributors is small.",
+  "summary": "Recordings of people saying “athena” to their own microphones, contributed by the OVOS community, used as the clips a detector must wake on. The clips it must ignore are pooled from a shared not-wake-word collection of speech, music, environmental sounds and ambient noise, so the false-alarm figure spans many scenarios. The clips carry real room acoustics and real microphone variation rather than synthesis, though the number of contributors is small. Runs on this corpus are capped at 100 clips per class, drawn the same way for every fighter, and 100 more spoken-word clips join the negatives.",
   "modality": "wake_word",
   "source": {
     "type": "huggingface",
     "hf_id": "OpenVoiceOS/ovos-community-wakewords-dataset",
-    "revision": "main",
+    "revision": "1a3ad631cf6427573634281fcc4ecf21121c4db8",
     "file_pattern": "metadata.csv"
   },
   "reference_fields": {
@@ -15,11 +15,11 @@
   },
   "wakeword": "athena",
   "negatives_sources": [
-    "TigreGotico/not-wake-words-speech-en/not_wake_word_subset",
-    "TigreGotico/public_domain_sounds_3secs/pd_3sec",
-    "TigreGotico/ESC-50",
-    "TigreGotico/FMA_3secs",
-    "TigreGotico/ambient_noises"
+    "TigreGotico/not-wake-words-speech-en@92fbd476d578907558cd22694c199fdfbf94c1bf/not_wake_word_subset",
+    "TigreGotico/public_domain_sounds_3secs@f47136f9dd92b3b4ae1c4a6b9d545f35a1a0666d/pd_3sec",
+    "TigreGotico/ESC-50@f4368b7d979bf732012e03c3fb5607e6564e15b3",
+    "TigreGotico/FMA_3secs@274992730c46ccd10060f518f630d0bc90f028f1",
+    "TigreGotico/ambient_noises@f57902ae2364a5f3b8faca702b0700e92108a20f"
   ],
   "lang": "en-US",
   "license": "CC-BY-4.0",
@@ -28,5 +28,9 @@
   "notes": "Real community recordings of the 'athena' wake word as positives; negatives pooled across the not-wake-word collection so the false-accept rate spans many scenarios.",
   "negatives_dataset_ids": [
     "mlsw-negatives-en-US"
-  ]
+  ],
+  "sample_policy": {
+    "max_samples": 100,
+    "seed": 1337
+  }
 }

@@ -51,7 +51,7 @@ BOOTSTRAP_SEED = 0
 # ``input_hash`` never survives a scoring-logic change — the whole point of
 # the signature is "same input AND same logic produces the same output",
 # not just "same input".
-BOARD_LOGIC_VERSION = 3
+BOARD_LOGIC_VERSION = 7
 
 #: Test buckets phrased close to the training data: ``template`` rows are
 #: expansions of held-out phrase templates (a template-paradigm fighter
@@ -213,6 +213,8 @@ _HIGHER_BETTER = {
 _PRIMARY_METRIC_DENOMINATOR = {
     "generalization_accuracy": "generalization_n",
     "utmos": "n_scored",
+    # a stream set is a few long recordings; its rank rests on the wake words in them
+    "error_at_1fa_per_hour": "n_onsets",
 }
 
 
@@ -975,6 +977,20 @@ TARGET_FA_PER_HOUR = 1.0  # operating point for the primary metric
 #: False-accept budgets reported as secondary operating points
 #: (``error_at_<n>fa_per_hour`` / ``recall_at_<n>fa_per_hour``).
 FA_BUDGETS_PER_HOUR = (0.5, 1.0, 2.0)
+#: A per-hour budget measured on less audio than this rests on a fraction of
+#: the hour it names, so no operating point (and no rank) comes from it.
+MIN_STREAM_HOURS = 1.0
+#: A board ranked on false wake-ups per hour needs this much audio per fighter.
+MIN_NEGATIVES_BOARD_HOURS = 4.0
+#: What a recording with no wake word holds, as a stream manifest's ``category``.
+STREAM_NEGATIVE_CATEGORIES = {
+    "read_speech": "read speech",
+    "conversation": "conversation",
+    "broadcast": "radio, TV and podcasts",
+    "music": "music",
+    "noise": "household and outdoor sounds",
+    "foreign_speech": "speech in other languages",
+}
 _DET_THRESHOLDS = [round(0.1 * i, 2) for i in range(1, 10)]  # 0.1 .. 0.9
 
 #: One truth onset: (start_s, end_s). ``end_s`` is None when the manifest
@@ -1124,19 +1140,37 @@ def score_ww_stream(rows: list[PredictionRow]) -> dict[str, float]:
 
     base = _stream_stats_at_threshold(clips, 0.5)
     metrics: dict[str, float] = {
-        "frr": base["frr"],
         "fa_per_hour": base["fa_per_hour"],
         "negative_hours": round(base["hours"], 3),
         "n_onsets": float(base["total_onsets"]),
+        "n_false_accepts": float(base["false_accepts"]),
     }
+    by_category: dict[str, list[PredictionRow]] = {}
+    for row in rows:
+        category = (row.extras or {}).get("category")
+        if category in STREAM_NEGATIVE_CATEGORIES:
+            by_category.setdefault(category, []).append(row)
+    for category, category_rows in sorted(by_category.items()):
+        stats = _stream_stats_at_threshold(_stream_clips(category_rows), 0.5)
+        metrics[f"fa_per_hour@{category}"] = stats["fa_per_hour"]
+        metrics[f"negative_hours@{category}"] = round(stats["hours"], 3)
+    # with no wake word to miss there is no error rate, and the entry stays unranked
+    has_onsets = bool(base["total_onsets"])
+    if has_onsets:
+        metrics["frr"] = base["frr"]
     if base["latencies"]:
         metrics["latency_s_median"] = round(median(base["latencies"]), 3)
 
     for thr in _DET_THRESHOLDS:
         stats = _stream_stats_at_threshold(clips, thr)
-        metrics[f"det_frr@{thr}"] = stats["frr"]
+        if has_onsets:
+            metrics[f"det_frr@{thr}"] = stats["frr"]
         metrics[f"det_fa_per_hour@{thr}"] = stats["fa_per_hour"]
+    if not has_onsets:
+        return metrics
 
+    if base["hours"] < MIN_STREAM_HOURS:
+        return metrics
     for budget in FA_BUDGETS_PER_HOUR:
         thr = _operating_threshold(clips, budget)
         frr = _stream_stats_at_threshold(clips, thr)["frr"]
@@ -1144,6 +1178,10 @@ def score_ww_stream(rows: list[PredictionRow]) -> dict[str, float]:
         metrics[f"recall_at_{_fa_label(budget)}"] = round(1.0 - frr, 4)
     return metrics
 
+
+#: Binary detection leagues: a row is a positive or a negative clip, and the
+#: board's error rate means something only when both classes were scored.
+_DETECTION_MODALITIES = {"wake_word", "vad"}
 
 _SCORERS = {
     "intent_zero_shot": score_intent,
@@ -1208,8 +1246,10 @@ def _tts_utmos_values(rows: list[PredictionRow]) -> list[float]:
 
 
 # modality -> "mean" extractor (returns per-row 0/1 indicators, or raw values
-# for tts's UTMOS mean)
+# for tts's UTMOS mean). ``intent`` is the battle group every intent league
+# seeds its shared ladder under (``arena.models.battle_group``).
 _CI_MEAN_EXTRACTORS = {
+    "intent": _intent_generalization_indicators,
     "intent_zero_shot": _intent_generalization_indicators,
     "intent_online": _intent_generalization_indicators,
     "intent_offline": _intent_generalization_indicators,
@@ -1373,6 +1413,7 @@ def pair_metric_significant(
 def benchmark_board_input_signature(
     by_competitor: dict[str, list[PredictionRow]],
     sample_set_ids: set[str] | None = None,
+    primary_metric: str | None = None,
 ) -> str:
     """Stable hash of everything that determines a benchmark board's
     scored output: every competitor's rows, ``BOARD_LOGIC_VERSION``, and
@@ -1391,6 +1432,9 @@ def benchmark_board_input_signature(
     so without this the unchanged-input skip above would never notice a
     republished manifest and the board would keep stale coverage/ranking
     forever instead of "republish and the board re-filters automatically".
+
+    ``primary_metric`` is the dataset's registry override, which re-ranks
+    the board without touching a row.
     """
     # Sort each competitor's own rows by sample_id/plugin_id, so row ORDER
     # never affects the hash — only row CONTENT does — then sort competitors.
@@ -1409,6 +1453,7 @@ def benchmark_board_input_signature(
             "logic_version": BOARD_LOGIC_VERSION,
             "rows": rows_repr,
             "sample_set_ids": sorted(sample_set_ids) if sample_set_ids is not None else None,
+            "primary_metric": primary_metric,
         },
         sort_keys=True,
         default=str,
@@ -1538,6 +1583,14 @@ def _tts_judge_agreement(entries: list[BenchmarkEntry]) -> JudgeAgreement:
     return JudgeAgreement(n_fighters=len(fighters), matrix=matrix, top5=top5)
 
 
+def _positive_clips(rows_by_competitor: dict[str, list[PredictionRow]]) -> int:
+    """Positive clips in a wake-word test set: the most any one fighter scored."""
+    return max(
+        (sum(1 for row in rows if ww_reference(row)) for rows in rows_by_competitor.values()),
+        default=0,
+    )
+
+
 def build_benchmark_board(
     modality: str,
     dataset_id: str,
@@ -1548,6 +1601,7 @@ def build_benchmark_board(
     sample_set_ids: set[str] | None = None,
     dataset_revision: str | None = None,
     min_samples: int = MIN_BOARD_SAMPLES,
+    primary_metric: str | None = None,
 ) -> BenchmarkBoard:
     """Build one benchmark board from per-competitor row lists.
 
@@ -1572,9 +1626,13 @@ def build_benchmark_board(
     corpus are dropped before scoring (see
     ``drop_rows_off_pinned_revision``) and counted per entry as
     ``rows_other_revision``; a competitor left with nothing is unranked.
+
+    *primary_metric* is the dataset's registry override of the modality's
+    ranking metric (a ``ww_stream`` corpus with no wake word ranks on
+    ``fa_per_hour``).
     """
     scorer = _SCORERS.get(modality)
-    primary = PRIMARY_METRIC.get(modality, "accuracy")
+    primary = primary_metric or PRIMARY_METRIC.get(modality, "accuracy")
     entries: list[BenchmarkEntry] = []
     cis: dict[str, tuple[float, float] | None] = {}
     scored_rows: dict[str, list[PredictionRow]] = {}
@@ -1664,6 +1722,8 @@ def build_benchmark_board(
     _MIN_COVERAGE = 0.9
 
     def _too_few(entry: BenchmarkEntry) -> bool:
+        if primary == "fa_per_hour":
+            return entry.metrics.get("negative_hours", 0.0) < MIN_NEGATIVES_BOARD_HOURS
         return 0 < _ranked_population(entry, primary) < min_samples
 
     def _partial_coverage(entry: BenchmarkEntry) -> bool:
@@ -1677,11 +1737,25 @@ def build_benchmark_board(
     def _off_revision(entry: BenchmarkEntry) -> bool:
         return entry.samples == 0 and entry.rows_other_revision > 0
 
+    # A detection error rate over one class is that class's error alone: on
+    # positives only, a detector that fires on every clip scores 0.0. Both
+    # rates must exist before the error rate says anything.
+    def _one_class(entry: BenchmarkEntry) -> bool:
+        return (modality in _DETECTION_MODALITIES and _has_signal(entry)
+                and not {"false_accept_rate", "false_reject_rate"} <= entry.metrics.keys())
+
     stale = [e for e in entries if _off_revision(e)]
     scoreable = [e for e in entries if not _off_revision(e)]
+    one_class = [e for e in scoreable if _one_class(e)]
+    scoreable = [e for e in scoreable if e not in one_class]
     thin = [e for e in scoreable if _scored_any(e) and _too_few(e)]
     scoreable = [e for e in scoreable if e not in thin]
     ranked = [e for e in scoreable if _has_signal(e) and not _partial_coverage(e)]
+    # A stream fighter that misses every wake word at the budget never meets
+    # it at any threshold; a rank among such fighters would be input order.
+    over_budget = [e for e in ranked
+                   if primary.startswith("error_at_") and e.metrics[primary] == 1.0]
+    ranked = [e for e in ranked if e not in over_budget]
     partial = [e for e in scoreable if _has_signal(e) and _partial_coverage(e)]
     off_metric = [e for e in scoreable if not _has_signal(e) and _scored_any(e)]
     failed = [e for e in scoreable if not _scored_any(e)]
@@ -1694,7 +1768,16 @@ def build_benchmark_board(
     reverse = primary in _HIGHER_BETTER
     ranked.sort(key=_primary_metric, reverse=reverse)
     for i, entry in enumerate(ranked, 1):
-        entry.rank = i
+        # equal values share a rank, so a tie never reads as an order
+        tied = i > 1 and _primary_metric(entry) == _primary_metric(ranked[i - 2])
+        entry.rank = ranked[i - 2].rank if tied else i
+    for entry in over_budget:
+        entry.rank = 0
+        entry.unranked = True
+        entry.unranked_reason = (
+            f"over_budget — at no threshold within {TARGET_FA_PER_HOUR:g} false "
+            f"wake-up per hour does it catch a wake word, so {primary} is 1.0"
+        )
     for entry in partial:
         entry.rank = 0
         entry.unranked = True
@@ -1713,9 +1796,21 @@ def build_benchmark_board(
         entry.rank = 0
         entry.unranked = True
         entry.unranked_reason = (
+            f"too_few_samples — {entry.metrics.get('negative_hours', 0.0):g} h of "
+            f"audio, below the {MIN_NEGATIVES_BOARD_HOURS:g} h a false-wake-up "
+            "board needs to say anything"
+        ) if primary == "fa_per_hour" else (
             f"too_few_samples — {_ranked_population(entry, primary)} row(s) "
             f"under {primary}, below the {min_samples} a board needs to say "
             "anything"
+        )
+    for entry in one_class:
+        missing = "negatives" if "false_accept_rate" not in entry.metrics else "positives"
+        entry.rank = 0
+        entry.unranked = True
+        entry.unranked_reason = (
+            f"one_class — no {missing} were scored, so {primary} measures one "
+            "error type only; the fighter needs a sweep over both classes"
         )
     for entry in failed:
         entry.rank = 0
@@ -1729,7 +1824,7 @@ def build_benchmark_board(
             f"{entry.rows_other_revision} row(s) from another revision were "
             "dropped; the fighter needs a re-sweep"
         )
-    entries = ranked + partial + thin + off_metric + failed + stale
+    entries = ranked + over_budget + partial + thin + one_class + off_metric + failed + stale
 
     if ranked:
         leader_ci = cis.get(ranked[0].competitor_id)
@@ -1754,6 +1849,7 @@ def build_benchmark_board(
         dataset_revision=pinned,
         wer_normalizer_version=WER_NORMALIZER_VERSION if modality == "stt" else None,
         entries=entries,
+        positives=_positive_clips(scored_rows) if modality == "wake_word" else None,
         input_hash=input_hash,
         judge_agreement=_tts_judge_agreement(entries) if modality == "tts" else None,
         intelligibility_judges=judges,

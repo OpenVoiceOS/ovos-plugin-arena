@@ -35,7 +35,13 @@ from pathlib import Path
 
 from arena.version import __version__ as ARENA_VERSION
 from registry.loaders import list_competitors, load_dataset
-from runner.dataset_cards import FUNDING_BLOCK, check_funding_block
+from runner.dataset_cards import (
+    FUNDING_BLOCK,
+    check_funding_block,
+    check_redistributable,
+    hf_licence,
+    licence_section,
+)
 from runner.intent_bench import (
     HF_OWNER,
     _now_iso,
@@ -104,6 +110,9 @@ class MediaBenchAdapter:
     def load_engine(self, competitor, lang: str):
         """Instantiate the competitor's OVOS plugin for one language."""
         raise NotImplementedError
+
+    def prepare(self, engine, sample: dict) -> None:
+        """Untimed work before :meth:`predict` of *sample*; nothing by default."""
 
     def predict(self, engine, sample: dict, ctx: PredictContext) -> dict:
         """Run one sample → modality-specific §3.2 row fields.
@@ -183,16 +192,31 @@ def make_row(
 
 
 def _plugin_version(competitor) -> str:
-    """``<plugin>==<installed version>`` for §3.2 reproducibility, best-effort."""
-    import importlib.metadata
-
+    """``<distribution>==<installed version>`` for §3.2 reproducibility, best-effort."""
     plugin = competitor.plugin
     if not plugin:
         return ""
+    dist = plugin_distribution(plugin)
+    return f"{dist[0]}=={dist[1]}" if dist else plugin
+
+
+def plugin_distribution(plugin: str) -> tuple[str, str] | None:
+    """The installed distribution that provides *plugin*, and its version.
+
+    A plugin id is usually its distribution's name, but one distribution can
+    register several entry points (``ovos-ww-plugin-wakeforge`` also provides
+    ``ovos-ww-plugin-wakeforge-zeroshot``).
+    """
+    import importlib.metadata
+
     try:
-        return f"{plugin}=={importlib.metadata.version(plugin)}"
+        return plugin, importlib.metadata.version(plugin)
     except importlib.metadata.PackageNotFoundError:
-        return plugin
+        pass
+    for dist in importlib.metadata.distributions():
+        if any(ep.name == plugin for ep in dist.entry_points):
+            return dist.metadata["Name"], dist.version
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -408,6 +432,7 @@ def run_competitor_lang(
                 deadline_hit = True
                 break
             try:
+                adapter.prepare(engine, sample)
                 fields, elapsed_ms, peak_rss_mb = measure_call(
                     lambda engine=engine, sample=sample: adapter.predict(engine, sample, ctx)
                 )
@@ -458,7 +483,7 @@ def dataset_card(
     tags = "\n".join(f"  - {t}" for t in
                      ("openvoiceos", "benchmark", "predictions", *adapter.card_tags))
     return f"""---
-license: apache-2.0
+license: {hf_licence(eval_def.license)}
 tags:
 {tags}
 pretty_name: OVOS {adapter.modality} bench — {dataset_id}
@@ -482,6 +507,8 @@ the arena §3.2 contract (pinned `dataset_revision`, `plugin_version`,
 the arena's `assemble` workflow turns these rows into benchmark boards, blind
 battle pools and a benchmark-seeded ELO ladder.
 
+{licence_section(eval_def)}
+
 {FUNDING_BLOCK}
 """
 
@@ -504,6 +531,7 @@ def upload_predictions(
     repo = results_repo_for(adapter.modality, dataset_id, owner)
     langs = sorted(d.name for d in (modality_dir / "predictions").iterdir()
                    if d.is_dir()) if (modality_dir / "predictions").is_dir() else []
+    check_redistributable(eval_def, modality_dir, repo)
     try:
         api.create_repo(repo, repo_type="dataset", exist_ok=True)
     except Exception as exc:

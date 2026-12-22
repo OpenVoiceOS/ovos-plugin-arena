@@ -18,11 +18,19 @@ Three corpus layouts are supported:
 """
 from __future__ import annotations
 
+import hashlib
 import inspect
+import json
 import logging
+import math
+import os
+import shutil
+import tempfile
 import time
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from itertools import islice
+from pathlib import Path
 from typing import Any
 
 from runner.audio_io import (
@@ -35,6 +43,7 @@ from runner.media_bench import (
     MediaBenchAdapter,
     PredictContext,
     load_plugin_class,
+    plugin_distribution,
 )
 
 log = logging.getLogger("ww-bench")
@@ -47,8 +56,75 @@ log = logging.getLogger("ww-bench")
 # extra needs them; see the module docstring in runner/media_bench.py). The
 # WakeWordProbe class itself is imported lazily, inside the functions that
 # actually drive an engine.
-FRAME_SAMPLES = 1280  # 80 ms @ 16 kHz, the OVOS listener chunk size
+FRAME_SAMPLES = 1280  # 80 ms @ 16 kHz; the listener's chunk is LISTENER_CHUNK_SAMPLES
 SAMPLE_RATE = 16000
+# The microphone chunk of ovos-dinkum-listener: OPM Microphone.chunk_size is
+# 4096 bytes, i.e. 2048 16-bit samples, one found_wake_word() call each.
+LISTENER_CHUNK_SAMPLES = 2048
+# Reference clips of few-shot fighters (`samples_from`), one folder per
+# dataset revision and clip count.
+REFERENCE_CACHE = (Path(os.environ.get("ARENA_CACHE", "~/.cache/ovos-plugin-arena")).expanduser()
+                   / "ww-references")
+# Stream events per fighter config and recording (see _cached_events).
+STREAM_EVENT_CACHE = REFERENCE_CACHE.parent / "ww-stream-events"
+# Audio before an activation that a stream fighter's VAD and verifier judge.
+GATE_WINDOW_S = 2.0
+# Part of every stream event cache key: bump it when _detect_stream or
+# _gate_window changes the events a recording gives.
+STREAM_EVENTS_VERSION = 2
+
+
+def _check_interval(engine) -> float | None:
+    """Seconds between recogniser checks, if *engine* works on windows of audio.
+
+    The vosk plugin buffers audio and transcribes it once per
+    ``time_between_checks``. No other registry plugin has the attribute.
+    """
+    return getattr(engine, "time_between_checks", None)
+
+
+def _frame_samples(engine) -> int:
+    """Samples per ``update()`` / ``found_wake_word()`` call for *engine*.
+
+    A windowed engine gets the chunk the listener feeds it. Every other engine
+    keeps FRAME_SAMPLES.
+    """
+    return LISTENER_CHUNK_SAMPLES if _check_interval(engine) else FRAME_SAMPLES
+
+
+def _check_window(engine) -> float:
+    """Seconds of audio between two checks of a windowed *engine*, 0 for any other.
+
+    An engine that counts calls (it declares ``SEC_BETWEEN_WW_CHECKS``) checks
+    every ``time_between_checks / SEC_BETWEEN_WW_CHECKS`` chunks; one that
+    counts audio checks once its chunks add up to ``time_between_checks``.
+    """
+    interval = _check_interval(engine)
+    if not interval:
+        return 0.0
+    per_call = getattr(engine, "SEC_BETWEEN_WW_CHECKS", None)
+    chunk_s = LISTENER_CHUNK_SAMPLES / SAMPLE_RATE
+    return math.ceil(interval / (per_call or chunk_s) - 1e-9) * chunk_s
+
+
+def _check_phase(engine, key: str) -> float:
+    """Seconds of extra leading silence that put a clip at a random point of the check window.
+
+    A fresh windowed engine starts its check clock at zero, and the probe's
+    leading silence is a whole number of windows, so every clip would start on
+    a window edge. A listener's clock runs on while the user is silent. The
+    offset is a stable hash of *key* spread evenly over one window.
+    """
+    unit = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big") / 2**64
+    return unit * _check_window(engine)
+
+
+def _phase_key(sample: dict) -> str:
+    """A stable per-clip key: the clip URL, else a hash of its samples."""
+    import numpy as np
+
+    return sample.get("audio_url") or hashlib.sha256(
+        np.asarray(sample["array"], dtype="float32").tobytes()).hexdigest()
 
 
 @dataclass
@@ -66,6 +142,14 @@ class WWStack:
     ww: Any
     vad: Any | None = None
     verifier: Any | None = None
+    # the hotword config the engine was built with, ``samples_from`` resolved
+    config: dict = field(default_factory=dict)
+    # the next clip's fresh engine, built by WakeWordBench.prepare outside the timed call
+    spare: Any = None
+    # builds a fresh engine for a clip. Set for a windowed engine: its
+    # reset() leaves the check clock and the unread audio of the previous clip
+    # in place, so the clip's windows would start wherever that clip ended.
+    rebuild: Callable[[], Any] | None = None
 
 
 class WakeWordBench(MediaBenchAdapter):
@@ -110,21 +194,34 @@ class WakeWordBench(MediaBenchAdapter):
         # (underscored), which engines like openWakeWord match against their
         # pretrained model filenames — pass it through unchanged.
         key_phrase, hw_cfg = next(iter(hotwords.items()), ("hey_mycroft", {}))
+        hw_cfg = dict(hw_cfg)
+        if "samples_from" in hw_cfg:
+            ref = hw_cfg.pop("samples_from")
+            hw_cfg["samples"] = reference_clips(ref["dataset_id"], ref["count"])
         module = hw_cfg.get("module") or competitor.plugin
         clazz = load_plugin_class(load_wake_word_plugin, module)
         # ovoscope.wakeword_probe.hotword_compat(): scoped shim so a newer
         # plugin's `super().__init__(key_phrase, config, lang)` still loads
         # against an older `HotWordEngine` base — and stays scoped to this
         # construction, unlike a process-wide monkeypatch.
-        with hotword_compat():
-            ww = clazz(key_phrase, dict(hw_cfg))
+        def build():
+            with hotword_compat():
+                return clazz(key_phrase, hw_cfg)
+
+        ww = build()
         return WWStack(ww,
                        vad=_load_vad(competitor.config),
-                       verifier=_load_verifier(competitor.config))
+                       verifier=_load_verifier(competitor.config),
+                       config=hw_cfg,
+                       rebuild=build if _check_interval(ww) else None)
+
+    def prepare(self, stack: WWStack, sample: dict) -> None:
+        if stack.rebuild:
+            stack.spare = stack.rebuild()
 
     def predict(self, stack, sample: dict, ctx: PredictContext) -> dict:
         start = time.perf_counter()
-        detected = _detect_stack(stack, sample["array"])
+        detected = _detect_stack(stack, sample["array"], _phase_key(sample))
         latency_ms = (time.perf_counter() - start) * 1000
         return {
             "label": _norm_label(sample.get("label")),
@@ -134,6 +231,45 @@ class WakeWordBench(MediaBenchAdapter):
             # input clip duration (RTF = elapsed_ms / 1000 / audio_secs, §M1)
             "audio_secs": round(len(sample["array"]) / SAMPLE_RATE, 3),
         }
+
+
+def reference_clips(dataset_id: str, count: int) -> str:
+    """A folder of *count* positive clips of a registry dataset, in its sampling order.
+
+    A few-shot fighter names its references as ``samples_from``, so the
+    registry entry stays portable. The fighter must list the dataset in
+    ``trained_on`` (``validate_registry`` enforces it), so it is never scored
+    on its own references.
+    """
+    import soundfile as sf
+
+    from registry.loaders import load_dataset
+    from runner.intent_bench import resolve_revision
+
+    dataset = load_dataset("wake_word", dataset_id)
+    revision = resolve_revision(dataset.source.hf_id, dataset.source.revision)
+    folder = REFERENCE_CACHE / f"{dataset_id}@{revision}-{count}"
+    if not folder.is_dir():
+        # written beside the cache, then renamed: a killed load never leaves a
+        # folder that looks complete
+        REFERENCE_CACHE.mkdir(parents=True, exist_ok=True)
+        partial = Path(tempfile.mkdtemp(dir=REFERENCE_CACHE, prefix=f".{folder.name}-"))
+        positives = (s for _, s in stream_ww(dataset, revision, max_per_class=count)
+                     if s["label"] == "positive")
+        for k, sample in enumerate(islice(positives, count)):
+            sf.write(partial / f"ref_{k}.wav", sample["array"], sample["sr"], subtype="PCM_16")
+        written = len(list(partial.glob("*.wav")))
+        if written < count:
+            # a clip that failed to download is skipped; a short set is never cached
+            shutil.rmtree(partial)
+            raise RuntimeError(f"{dataset_id} gave {written} of {count} reference clips")
+        try:
+            os.replace(partial, folder)
+        except OSError:
+            if not folder.is_dir():
+                raise
+            shutil.rmtree(partial)  # another load built the same folder first
+    return str(folder)
 
 
 def _load_vad(config: dict):
@@ -160,7 +296,13 @@ def _load_verifier(config: dict):
     return clazz(dict(ver_cfg))
 
 
-def _detect_stack(stack: WWStack, array) -> bool:
+def _fresh_engine(stack: WWStack):
+    """The prepared spare engine, else a new build, else the loaded engine."""
+    spare, stack.spare = stack.spare, None
+    return spare or (stack.rebuild() if stack.rebuild else stack.ww)
+
+
+def _detect_stack(stack: WWStack, array, key: str = "") -> bool:
     """Run a clip through the full pre-VAD → wake-word → verifier stack.
 
     Pre-wake VAD gates the clip: if the VAD hears no speech, the detector never
@@ -175,9 +317,14 @@ def _detect_stack(stack: WWStack, array) -> bool:
 
         if not _has_speech(stack.vad, array):
             return False
-    from ovoscope.wakeword_probe import WakeWordProbe
+    from ovoscope.wakeword_probe import PRIME_SECONDS, TAIL_SECONDS, WakeWordProbe
 
-    detected = WakeWordProbe(stack.ww).detect(array).detected
+    engine = _fresh_engine(stack)
+    # a listener keeps feeding audio, so the check after the phrase always runs
+    probe = WakeWordProbe(engine, frame_samples=_frame_samples(engine),
+                          prime_seconds=PRIME_SECONDS + _check_phase(engine, key),
+                          tail_seconds=TAIL_SECONDS + _check_window(engine))
+    detected = probe.detect(array).detected
     if detected and stack.verifier is not None:
         detected = _verify(stack.verifier, array)
     return detected
@@ -245,6 +392,7 @@ class WakeWordStreamBench(WakeWordBench):
             extra_keys={
                 "truth_onsets": fields.get("onsets", "onsets"),
                 "truth_ends": fields.get("ends", "ends"),
+                "category": fields.get("category", "category"),
             },
             revision=revision,
             max_samples=max_samples,
@@ -252,7 +400,7 @@ class WakeWordStreamBench(WakeWordBench):
 
     def predict(self, stack: WWStack, sample: dict, ctx: PredictContext) -> dict:
         array = sample["array"]
-        events = _detect_stream(stack, array)
+        events = _cached_events(stack, sample, ctx)
         truth_onsets = [float(t) for t in (sample.get("truth_onsets") or [])]
         truth_ends = [float(t) for t in (sample.get("truth_ends") or [])]
         if len(truth_ends) != len(truth_onsets):
@@ -267,8 +415,62 @@ class WakeWordStreamBench(WakeWordBench):
                 "truth_onsets": truth_onsets,
                 "truth_ends": truth_ends,
                 "duration_s": duration_s,
+                **({"category": sample["category"]} if sample.get("category") else {}),
             },
         }
+
+
+def _cached_events(
+    stack: WWStack, sample: dict, ctx: PredictContext | None
+) -> list[tuple[float, float]]:
+    """``_detect_stream`` events of *sample*, kept per fighter config and recording URL.
+
+    The key holds the stream code version, the plugin and gate versions, the
+    registry config and the resolved hotword config (so a ``samples_from``
+    revision is part of it).
+
+    Every ``ww_stream`` dataset of the corpus lists the same negative
+    recordings, so a fighter streams each of them once and later datasets
+    read the events back.
+    """
+    url = sample.get("audio_url")
+    if not url or ctx is None:
+        return _detect_stream(stack, sample["array"])
+    competitor = ctx.competitor
+    gates = [_distribution_versions(g) for g in (stack.vad, stack.verifier) if g is not None]
+    plugin_version = (plugin_distribution(competitor.plugin) or (None, None))[1]
+    config = json.dumps(
+        [STREAM_EVENTS_VERSION, GATE_WINDOW_S, competitor.plugin,
+         plugin_version, competitor.config, stack.config, gates],
+        sort_keys=True, default=str)
+    key = hashlib.sha256(config.encode()).hexdigest()[:16]
+    path = STREAM_EVENT_CACHE / f"{competitor.competitor_id}-{key}" / (
+        hashlib.sha256(url.encode()).hexdigest()[:32] + ".json")
+    if path.is_file():
+        return [tuple(e) for e in json.loads(path.read_text())]
+    events = _detect_stream(stack, sample["array"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_suffix(f".{os.getpid()}.tmp")
+    partial.write_text(json.dumps(events))
+    os.replace(partial, path)
+    return events
+
+
+def _distribution_versions(obj) -> list[tuple[str, str | None]]:
+    """The installed distributions, with versions, that provide *obj*'s class."""
+    from importlib.metadata import packages_distributions
+
+    top = type(obj).__module__.split(".")[0]
+    return [(name, _plugin_version(name)) for name in sorted(packages_distributions().get(top, []))]
+
+
+def _plugin_version(distribution: str) -> str | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(distribution)
+    except PackageNotFoundError:
+        return None
 
 
 def _detect_stream(stack: WWStack, array) -> list[tuple[float, float]]:
@@ -290,8 +492,11 @@ def _detect_stream(stack: WWStack, array) -> list[tuple[float, float]]:
     (patience, debounce, cooldown — the engine owns its own threshold and
     re-arm behaviour, same as P2) decides when it is ready to fire again,
     exactly as it would against a live mic; the arena does not force a
-    re-arm the plugin didn't ask for. An activation still has to clear a
-    configured verifier, if any. Score defaults to 1.0: most OVOS hotword
+    re-arm the plugin didn't ask for. A configured pre-wake VAD and verifier
+    judge the audio of the ``GATE_WINDOW_S`` before an activation, the way the
+    listener hands them the buffered phrase, never the whole recording: an
+    activation counts only when the VAD hears speech in that window and the
+    verifier confirms it. Score defaults to 1.0: most OVOS hotword
     engines only expose a binary latch (``found_wake_word()``), not a
     calibrated confidence — the arena does not invent one. Engines that do
     expose a numeric ``.confidence``/``.score`` after firing get it
@@ -299,7 +504,7 @@ def _detect_stream(stack: WWStack, array) -> list[tuple[float, float]]:
     degenerate single-point one.
     """
     events: list[tuple[float, float]] = []
-    engine = stack.ww
+    engine = _fresh_engine(stack)
     if hasattr(engine, "reset"):
         try:
             engine.reset()
@@ -309,18 +514,33 @@ def _detect_stream(stack: WWStack, array) -> list[tuple[float, float]]:
     fww_takes_arg = len(inspect.signature(fww).parameters) >= 1
     has_update = hasattr(engine, "update")
     pcm = _to_pcm16(array)
-    frame_dur = FRAME_SAMPLES / SAMPLE_RATE
+    frame_samples = _frame_samples(engine)
+    frame_dur = frame_samples / SAMPLE_RATE
     t = 0.0
-    for off in range(0, len(pcm), FRAME_SAMPLES * 2):
-        chunk = pcm[off:off + FRAME_SAMPLES * 2]
+    for off in range(0, len(pcm), frame_samples * 2):
+        chunk = pcm[off:off + frame_samples * 2]
         if has_update:
             engine.update(chunk)
         fired = fww(chunk) if fww_takes_arg else fww()
-        if fired and (stack.verifier is None or _verify(stack.verifier, array)):
-            score = getattr(engine, "confidence", None) or getattr(engine, "score", None)
-            events.append((round(t, 3), float(score) if score is not None else 1.0))
+        if fired and _gate_window(stack, array, off // 2 + len(chunk) // 2):
+            # only a number is a confidence: vosk's ``score`` is a classmethod
+            score = next((v for v in (getattr(engine, "confidence", None),
+                                      getattr(engine, "score", None))
+                          if isinstance(v, (int, float))), 1.0)
+            events.append((round(t, 3), float(score)))
         t += frame_dur
     return events
+
+
+def _gate_window(stack: WWStack, array, end: int) -> bool:
+    """VAD and verifier verdict on the ``GATE_WINDOW_S`` of *array* that ends at sample *end*."""
+    window = array[max(0, end - int(GATE_WINDOW_S * SAMPLE_RATE)):end]
+    if stack.vad is not None:
+        from runner.vad_bench import _has_speech
+
+        if not _has_speech(stack.vad, window):
+            return False
+    return stack.verifier is None or _verify(stack.verifier, window)
 
 
 def _norm_label(raw) -> str:

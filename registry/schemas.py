@@ -428,6 +428,12 @@ class SamplePolicy(BaseModel):
     ``max_samples``) so every fighter and every run see the SAME rows. An
     operator ``--max-samples`` smaller than the policy's cap still wins, for
     smoke runs.
+
+    A wake-word clip set (a dataset with a ``wakeword``) reads the policy
+    differently: ``max_samples`` caps each class and each pooled negatives
+    channel, so a run holds about three times that many clips, and the
+    ``seed`` has no effect. The clips are picked at even steps through the
+    sorted listing, and the pooled negatives use their own source's policy.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -531,6 +537,13 @@ class DatasetDef(BaseModel):
             "Clips in other folders are negatives."
         ),
     )
+    positives_dir: str | None = Field(
+        None,
+        description=(
+            "Wake-word audiofolder corpora whose folder of positive clips is "
+            "not named after the phrase (e.g. 'positive'); default: ``wakeword``."
+        ),
+    )
     negative_dirs: list[str] | None = Field(
         None,
         description=(
@@ -538,13 +551,38 @@ class DatasetDef(BaseModel):
             "negatives from (default: every folder except ``wakeword``)."
         ),
     )
+    exclude_dirs: list[str] | None = Field(
+        None,
+        description=(
+            "Wake word: repo-relative folders whose clips this benchmark "
+            "leaves out, e.g. a generator folder that another test set "
+            "already holds."
+        ),
+    )
+    positives_filter: dict[str, str | list[str]] | None = Field(
+        None,
+        description=(
+            "Wake word: keep only the positive clips whose row in the "
+            "positives folder's ``metadata.jsonl`` holds every listed value, "
+            "e.g. {'lang': 'ca'} for a folder that mixes two languages. A "
+            "list allows any of its values, e.g. {'voice': ['Amy', 'Brian']}."
+        ),
+    )
+    primary_metric: str | None = Field(
+        None,
+        description=(
+            "ww_stream: the metric the board ranks on instead of the "
+            "modality's own. A corpus with no wake word ranks on "
+            "'fa_per_hour'."
+        ),
+    )
     negatives_hf: str | None = Field(
         None,
         description=(
             "Wake word: a separate HF dataset to draw negatives from — a "
             "'not-wake-word' corpus of general speech/noise that must never "
-            "trigger detection (the proper false-accept test). Overrides "
-            "same-corpus negatives."
+            "trigger detection (the proper false-accept test), optionally "
+            "pinned as ``org/name@<sha>``. Overrides same-corpus negatives."
         ),
     )
     negatives_dir: str | None = Field(
@@ -557,6 +595,8 @@ class DatasetDef(BaseModel):
             "Wake word: several not-wake-word corpora to pool negatives from, "
             "each ``hf_id`` or ``hf_id/subdir`` — speech, music, ambient noise, "
             "household sounds — so false-accept rate reflects many scenarios. "
+            "Pin a corpus with ``@<sha>`` after its repo name, e.g. "
+            "``org/name@<sha>/subdir``; an entry without one reads ``main``. "
             "Overrides ``negatives_hf``."
         ),
     )
@@ -736,6 +776,29 @@ class DatasetDef(BaseModel):
             "on every prediction row's stt_config for provenance."
         ),
     )
+
+    @model_validator(mode="after")
+    def _validate_positives_filter(self) -> DatasetDef:
+        if self.positives_filter is None:
+            return self
+        csv = isinstance(self.source, HuggingFaceSource) and (
+            self.source.file_pattern or "").endswith(".csv")
+        if self.modality != "wake_word" or csv:
+            raise ValueError(
+                f"{self.dataset_id}: positives_filter reads the metadata.jsonl of an "
+                "audiofolder wake_word corpus, not a CSV manifest"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_primary_metric(self) -> DatasetDef:
+        if self.primary_metric is not None and (
+                self.modality != "ww_stream" or self.primary_metric != "fa_per_hour"):
+            raise ValueError(
+                f"{self.dataset_id}: primary_metric is only defined as "
+                "'fa_per_hour' on a ww_stream dataset"
+            )
+        return self
 
     @model_validator(mode="after")
     def _validate_test_set_kind(self) -> DatasetDef:

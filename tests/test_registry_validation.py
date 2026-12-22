@@ -302,3 +302,69 @@ class TestTrainedOn:
             self._ww_dataset("community-fake"),
         )
         assert validate_registry(registry_root=tmp_path) == []
+
+    def test_stream_set_in_a_wake_word_fighters_trained_on_validates(self, tmp_path):
+        self._write(
+            tmp_path / "competitors" / "wake_word" / "fighter.json",
+            self._ww_competitor("fighter", trained_on=["ww_stream_community-fake"]),
+        )
+        self._write(
+            tmp_path / "datasets" / "ww_stream" / "ww_stream_community-fake.json",
+            {**self._ww_dataset("ww_stream_community-fake", modality="ww_stream"),
+             "sample_rate_hz": 16000},
+        )
+        assert validate_registry(registry_root=tmp_path) == []
+
+
+class TestSamplesFrom(TestTrainedOn):
+    def _fewshot(self, trained_on, dataset_id="community-fake", count=4):
+        payload = self._ww_competitor("fighter", trained_on=trained_on)
+        payload["config"] = {"hotwords": {"hey_fake": {
+            "module": "ovos-ww-plugin-x",
+            "samples_from": {"dataset_id": dataset_id, "count": count}}}}
+        return payload
+
+    def _errors(self, tmp_path, competitor):
+        self._write(tmp_path / "competitors" / "wake_word" / "fighter.json", competitor)
+        self._write(tmp_path / "datasets" / "wake_word" / "community-fake.json",
+                    self._ww_dataset("community-fake"))
+        return validate_registry(registry_root=tmp_path)
+
+    def test_references_listed_in_trained_on_validate(self, tmp_path):
+        assert self._errors(tmp_path, self._fewshot(["community-fake"])) == []
+
+    def test_references_missing_from_trained_on_are_caught(self, tmp_path):
+        errors = self._errors(tmp_path, self._fewshot(None))
+        assert len(errors) == 1 and "community-fake" in errors[0] and "trained_on" in errors[0]
+
+    def test_unknown_reference_dataset_is_caught(self, tmp_path):
+        errors = self._errors(tmp_path, self._fewshot(["community-fake"], dataset_id="nope"))
+        assert len(errors) == 1 and "'nope'" in errors[0]
+
+    def test_a_count_below_one_is_caught(self, tmp_path):
+        errors = self._errors(tmp_path, self._fewshot(["community-fake"], count=0))
+        assert len(errors) == 1 and "count" in errors[0]
+
+    def test_a_samples_from_that_is_not_a_mapping_is_caught(self, tmp_path):
+        competitor = self._fewshot(["community-fake"])
+        competitor["config"]["hotwords"]["hey_fake"]["samples_from"] = "community-fake"
+        errors = self._errors(tmp_path, competitor)
+        assert len(errors) == 1 and "samples_from" in errors[0]
+
+    def test_a_boolean_count_is_caught(self, tmp_path):
+        errors = self._errors(tmp_path, self._fewshot(["community-fake"], count=True))
+        assert len(errors) == 1 and "count" in errors[0]
+
+
+def test_every_wake_word_hotword_key_is_snake_case():
+    """The assembler groups battles by hotword key, so one phrase has one key."""
+    import re
+
+    from registry.loaders import list_competitors
+
+    bad = []
+    for comp in list_competitors("wake_word"):
+        (key,) = comp.config["hotwords"]
+        if not re.fullmatch(r"[a-z0-9_]+", key) or comp.config["listener"]["wake_word"] != key:
+            bad.append((comp.competitor_id, key))
+    assert bad == []
