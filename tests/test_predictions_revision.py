@@ -244,9 +244,6 @@ class TestAssembleEmbedsRevisions:
 
 
 class TestIssue252Regressions:
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="ovos-plugin-arena#252"
-    )
     def test_immutable_prediction_sha_skips_hub_lookup(self):
         sha = "fd531e17daaa9c5a9f9c321881d97250e944e36f"
         with patch("huggingface_hub.HfApi") as MockApi:
@@ -257,9 +254,6 @@ class TestIssue252Regressions:
         assert resolved == sha
         MockApi.assert_not_called()
 
-    @pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason="ovos-plugin-arena#252"
-    )
     def test_vad_prediction_pins_match_published_boards(self):
         import json
 
