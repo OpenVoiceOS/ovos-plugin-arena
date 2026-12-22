@@ -6,6 +6,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parent.parent
 MODULE_PATH = ROOT / "scripts" / "build_golden_utterances.py"
 
@@ -114,3 +116,21 @@ def test_build_does_not_report_matching_locale_content(tmp_path, monkeypatch, ca
 
     assert result == 0
     assert "LOCALE CONTENT WARNINGS" not in captured.err
+
+
+@pytest.mark.xfail(strict=True, raises=AttributeError, reason="OpenVoiceOS/ovos-plugin-arena#259")
+def test_build_skips_non_string_utterance(tmp_path, monkeypatch):
+    files = [
+        (
+            "ovos-skill-alerts",
+            "test/end2end/golden_utterances_en-US.jsonl",
+            _jsonl([123, "set an alarm", "cancel the alarm"]),
+        )
+    ]
+
+    result = _run_build(monkeypatch, tmp_path, files)
+
+    assert result == 0
+    output = tmp_path / "out" / "en-US" / "test.jsonl"
+    rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [row["utterance"] for row in rows] == ["set an alarm", "cancel the alarm"]
