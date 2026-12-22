@@ -62,11 +62,6 @@ def _stub_refs(monkeypatch, calls, *, tags, branches):
     monkeypatch.setattr("huggingface_hub.HfApi", lambda: FakeApi())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="OpenVoiceOS/ovos-plugin-arena#211",
-)
 def test_audit_reports_newer_dataset_tag_without_moving_pin(tmp_path, monkeypatch, capsys):
     path = _write_dataset(tmp_path)
     before = path.read_text()
@@ -91,11 +86,6 @@ def test_audit_reports_newer_dataset_tag_without_moving_pin(tmp_path, monkeypatc
     assert path.read_text() == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="OpenVoiceOS/ovos-plugin-arena#211",
-)
 def test_audit_reports_model_refs_without_moving_pin(tmp_path, monkeypatch, capsys):
     path = _write_competitor(tmp_path)
     before = path.read_text()
@@ -119,11 +109,6 @@ def test_audit_reports_model_refs_without_moving_pin(tmp_path, monkeypatch, caps
     assert path.read_text() == before
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="OpenVoiceOS/ovos-plugin-arena#211",
-)
 def test_audit_leaves_branch_pins_alone(tmp_path, monkeypatch, capsys):
     path = _write_dataset(tmp_path, revision="main")
     before = path.read_text()

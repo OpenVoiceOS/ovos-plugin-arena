@@ -2759,6 +2759,23 @@ def cmd_validate_registry(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit_registry(args: argparse.Namespace) -> int:
+    """Report remote Hugging Face refs that differ from immutable registry pins."""
+    registry_root = Path(args.registry).resolve()
+    if str(registry_root.parent) not in sys.path:
+        sys.path.insert(0, str(registry_root.parent))
+    from registry.audit import audit_registry
+
+    report, errors = audit_registry(registry_root)
+    for line in report:
+        print(line)
+    for error in errors:
+        print(error, file=sys.stderr)
+    if not report and not errors:
+        print("No immutable pinned revision has a differing remote ref.")
+    return 1 if errors else 0
+
+
 def cmd_audit_seeds(args: argparse.Namespace) -> int:
     """Diagnostic report on the seed-battle weight cap (§4, A1.3).
 
@@ -2871,6 +2888,12 @@ def main(argv=None):
     p.add_argument("--registry", default="registry")
 
     p = sub.add_parser(
+        "audit-registry",
+        help="Report remote Hugging Face refs that differ from immutable registry pins",
+    )
+    p.add_argument("--registry", default="registry")
+
+    p = sub.add_parser(
         "audit-seeds",
         help="Report seed-battle Bradley-Terry weight per pair, flagging capped pairs (§4)",
     )
@@ -2902,6 +2925,7 @@ def main(argv=None):
         "export-bestiary": cmd_export_bestiary,
         "export-evidence": cmd_export_evidence,
         "validate-registry": cmd_validate_registry,
+        "audit-registry": cmd_audit_registry,
         "audit-seeds": cmd_audit_seeds,
         "prune-data": cmd_prune_data,
         "merge-assemble-summaries": cmd_merge_assemble_summaries,

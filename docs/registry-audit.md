@@ -92,5 +92,20 @@ A language or voice variant that changes what is actually being scored
 gets its own fighter file rather than folding into an existing one's
 `langs` list.
 
+## Remote revision audit
+
+Run the read-only audit to compare immutable Hugging Face pins with the refs
+on the remote repositories:
+
+```bash
+python -m arena.cli audit-registry --registry registry
+```
+
+The command reports dataset and model pins when a remote tag or branch names
+a different commit. It reads the remote refs directly and does not use a local
+cache. It never changes a registry file or moves a pin. Branch and tag pins
+are not immutable, so the audit leaves them alone. A person decides whether
+to move a pin after reviewing the report.
+
 ---
 [← Specification](SPECIFICATION.md) · [Home](index.md) · [Dataset review →](dataset-review.md)
