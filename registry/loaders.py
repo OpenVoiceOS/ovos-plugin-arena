@@ -17,6 +17,14 @@ REGISTRY_ROOT: Path = Path(__file__).parent
 
 _COMPETITORS_DIR = REGISTRY_ROOT / "competitors"
 _DATASETS_DIR = REGISTRY_ROOT / "datasets"
+# Leagues that score a fighter of another modality: wake-word fighters also
+# stream the ww_stream recordings (runner.ww_bench.WakeWordStreamBench).
+_SCORED_ON = {"wake_word": {"wake_word", "ww_stream"}}
+
+
+def fighter_pool(modality: str) -> str:
+    """The competitor modality whose fighters are scored in the *modality* league."""
+    return next((pool for pool, leagues in _SCORED_ON.items() if modality in leagues), modality)
 
 
 # ---------------------------------------------------------------------------
@@ -255,8 +263,8 @@ def validate_registry(registry_root: Path | None = None) -> list[str]:
                     stacklevel=2,
                 )
 
-    # trained_on must resolve to a registered dataset for the fighter's OWN
-    # modality — the pair the entry excludes from scoring
+    # trained_on must resolve to a registered dataset of a league that scores
+    # the fighter's modality — the pair the entry excludes from scoring
     # (runner.media_bench, arena.predictions.group_rows, runner.autorun).
     # A typo'd or cross-modality id here would silently never exclude
     # anything, so it fails the registry gate instead of being discovered
@@ -272,12 +280,37 @@ def validate_registry(registry_root: Path | None = None) -> list[str]:
                     f"{path}: trained_on references unknown dataset_id "
                     f"{dataset_id!r}"
                 )
-            elif trained_dataset.modality != competitor.modality:
+            elif trained_dataset.modality.value not in _SCORED_ON.get(
+                competitor.modality.value, {competitor.modality.value}
+            ):
                 errors.append(
                     f"{path}: trained_on entry {dataset_id!r} has "
                     f"modality={trained_dataset.modality.value!r}, expected "
                     f"{competitor.modality.value!r}"
                 )
+
+    # A few-shot wake-word fighter takes its references from a registry
+    # dataset (runner.ww_bench.reference_clips); scoring it on that dataset
+    # would test it on its own references.
+    for competitor_id, competitor in all_competitors.items():
+        for hw_cfg in (competitor.config.get("hotwords") or {}).values():
+            ref = (hw_cfg or {}).get("samples_from")
+            if ref is None:
+                continue
+            path = competitor_paths[competitor_id]
+            if not isinstance(ref, dict):
+                errors.append(f"{path}: samples_from must be {{dataset_id, count}}")
+                continue
+            ref_id = ref.get("dataset_id")
+            if ref_id not in all_datasets:
+                errors.append(
+                    f"{path}: samples_from references unknown dataset_id {ref_id!r}")
+            elif ref_id not in (competitor.trained_on or []):
+                errors.append(
+                    f"{path}: samples_from dataset {ref_id!r} is missing from trained_on")
+            count = ref.get("count")
+            if type(count) is not int or count < 1:
+                errors.append(f"{path}: samples_from needs a positive integer count")
 
     return errors
 
@@ -325,17 +358,38 @@ def resolved_dataset_lang(dataset: DatasetDef) -> str | None:
     return None
 
 
+def wakeword_key(phrase: str) -> str:
+    """Comparable form of a wake-word phrase.
+
+    Datasets spell a phrase as text (``"smart mirror"``) and fighters key
+    their hotword config by an identifier (``"smart_mirror"``).
+    """
+    return re.sub(r"[\s-]+", "_", phrase.strip().lower())
+
+
+def is_same_phrase(competitor: CompetitorDef, dataset: DatasetDef) -> bool:
+    """A wake-word fighter is scored only on clips of its own phrase.
+
+    A detector for one phrase that fires on another phrase's positives
+    scores a correct detection, so that run measures nothing about either
+    phrase. A dataset with no ``wakeword`` (a negatives-only corpus)
+    accepts every fighter.
+    """
+    if not dataset.wakeword:
+        return True
+    hotwords = (competitor.config or {}).get("hotwords") or {}
+    return wakeword_key(dataset.wakeword) in {wakeword_key(h) for h in hotwords}
+
+
 def paradigm_league_repo(dataset: DatasetDef, paradigm: str) -> str:
     """The real HF repo backing *dataset*'s ``<paradigm>``-supervised
     predictions: ``<owner>/ovos-intent-<paradigm>-bench-<dataset_id>`` (the
     ``results_repo_for`` convention).
 
-    *dataset* is the eval corpus (e.g. ``banking77``, or ``meteocat`` which
-    borrows another corpus's training data); the repo is always keyed by
-    *this* eval dataset's own id, never the training corpus's — several eval
-    datasets can share one ``intent_<paradigm>/`` training corpus (meteocat
-    and intents-for-eval both train from ``intents-for-eval-templates``) and
-    each still publishes its own predictions repo. This only confirms the
+    *dataset* is the eval corpus (e.g. ``banking77``); the repo is always
+    keyed by *this* eval dataset's own id, never the training corpus's —
+    several eval datasets can share one ``intent_<paradigm>/`` training
+    corpus and each still publishes its own predictions repo. This only confirms the
     training corpus is genuinely registered under ``intent_<paradigm>/`` —
     the directory that makes the league real — before naming the repo.
     """

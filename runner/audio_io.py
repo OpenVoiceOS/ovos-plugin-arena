@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import random
 from collections.abc import Iterable, Iterator
+from itertools import islice, zip_longest
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -64,6 +65,18 @@ def resolve_sample_cap(dataset_def, cli_max_samples: int = 0) -> tuple[int, int 
     return policy_cap, policy.seed
 
 
+def resample_to(array, sr: int, target_sr: int):
+    """Polyphase-resample a mono float32 array from *sr* to *target_sr*."""
+    from math import gcd
+
+    import numpy as np
+    from scipy.signal import resample_poly
+
+    g = gcd(int(sr), int(target_sr))
+    out = resample_poly(array, int(target_sr) // g, int(sr) // g)
+    return np.asarray(out, dtype=np.float32)
+
+
 def decode_audio_bytes(raw_bytes: bytes, target_sr: int = TARGET_SR):
     """Decode encoded audio bytes → (mono float32 array, sample_rate)."""
     import io
@@ -93,33 +106,35 @@ def decode_audio_bytes(raw_bytes: bytes, target_sr: int = TARGET_SR):
             raise RuntimeError(f"cannot decode audio: {exc}") from exc
 
     if sr != target_sr:
-        try:
-            from faster_whisper.audio import decode_audio
-            array = decode_audio(io.BytesIO(raw_bytes), sampling_rate=target_sr)
-            sr = target_sr
-        except Exception:
-            pass  # plugin handles the native rate
+        array = resample_to(array, sr, target_sr)
+        sr = target_sr
     return array, sr
 
 
 def _parquet_files(hf_repo: str, subset: str | None, split: str,
                    revision: str) -> list[str]:
+    """Return the parquet shards of one *split* of one *subset*, sorted.
+
+    Every candidate prefix names the split, so shards of another split or
+    another subset are never read. A listing with no match raises instead
+    of falling back to every parquet file of the repo.
+    """
     from huggingface_hub import HfApi
 
     files = list(HfApi().list_repo_files(hf_repo, repo_type="dataset",
                                          revision=revision))
-    for prefix in (f"{subset}/{split}-" if subset else f"{split}-",
-                   # directory-per-split layout, e.g. HF's own
-                   # refs/convert/parquet auto-conversion of a loading-script
-                   # dataset: "<subset>/<split>/0000.parquet" rather than the
-                   # flat "<subset>/<split>-0000.parquet" default naming.
-                   f"{subset}/{split}/" if subset else f"{split}/",
-                   f"data/{subset}/" if subset else "data/",
-                   f"data/{split}-", f"{split}-"):
+    base = f"{subset}/" if subset else ""
+    # Flat "<subset>/<split>-0000.parquet" is the default naming. The
+    # directory-per-split layout "<subset>/<split>/0000.parquet" is HF's own
+    # refs/convert/parquet auto-conversion of a loading-script dataset.
+    for prefix in (f"{base}{split}-", f"{base}{split}/",
+                   f"data/{base}{split}-", f"data/{base}{split}/"):
         hits = [f for f in files if f.startswith(prefix) and f.endswith(".parquet")]
         if hits:
             return sorted(hits)
-    return sorted(f for f in files if f.endswith(".parquet"))
+    raise RuntimeError(
+        f"no parquet files for {hf_repo}@{revision} subset={subset} split={split}"
+    )
 
 
 def _sample_id(sample: dict, audio_cell, audio_key: str,
@@ -180,6 +195,16 @@ def _csv_rows(hf_id: str, csv_path: str, revision: str) -> list:
     return list(csv.DictReader(open(meta, encoding="utf-8")))
 
 
+def _jsonl_rows(hf_id: str, path: str, revision: str) -> list[dict]:
+    import json
+
+    from huggingface_hub import hf_hub_download
+
+    local = hf_hub_download(hf_id, path, repo_type="dataset", revision=revision)
+    with open(local, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
 def _emit_labelled(pos, neg, max_per_class, pos_label="positive",
                    neg_label="negative"):
     """Download + decode clip tuples ``(hf_id, rel, rev)`` → labelled samples.
@@ -194,8 +219,10 @@ def _emit_labelled(pos, neg, max_per_class, pos_label="positive",
     if max_per_class:
         pos = _even(sorted(pos), max_per_class)
         neg = _even(sorted(neg), max_per_class)
-    for label, clips in ((pos_label, pos), (neg_label, neg)):
-        for hf_id, rel, rev in clips:
+    # Alternate the classes: a sweep cut short by a batch cap or a deadline
+    # must still hold both, or its board ranks on one error type alone.
+    for pair in zip_longest([(pos_label, c) for c in pos], [(neg_label, c) for c in neg]):
+        for label, (hf_id, rel, rev) in filter(None, pair):
             try:
                 local = hf_hub_download(hf_id, rel, repo_type="dataset", revision=rev)
                 with open(local, "rb") as fh:
@@ -208,31 +235,69 @@ def _emit_labelled(pos, neg, max_per_class, pos_label="positive",
             yield rel, {"array": array, "sr": sr, "label": label, "audio_url": url}
 
 
+def _alternate(*streams: Iterator) -> Iterator:
+    """One item from each stream in turn, until every stream is exhausted."""
+    for items in zip_longest(*streams, fillvalue=_DONE):
+        yield from (item for item in items if item is not _DONE)
+
+
+_DONE = object()
+
+
 def _emit_ww(pos, neg, max_per_class):
     """Wake-word labels (positive = wake word present)."""
     yield from _emit_labelled(pos, neg, max_per_class, "positive", "negative")
 
 
+def negatives_source(spec: str) -> tuple[str, str, str | None]:
+    """``(hf_id, revision, subdir)`` of a ``negatives_sources`` entry.
+
+    An entry is ``org/name``, optionally pinned with ``@<revision>`` after the
+    repo name and followed by a subdir: ``org/name@<sha>/subdir``, the form
+    ``huggingface_hub.HfFileSystem`` paths use. An entry without a revision
+    reads the ``main`` branch.
+    """
+    org, name, *rest = spec.split("/")
+    name, _, revision = name.partition("@")
+    return f"{org}/{name}", revision or "main", "/".join(rest) or None
+
+
 def _pool_negatives(sources, max_per_class):
     """Even share of audio across several corpora → ``(hf_id, rel, rev)`` tuples.
 
-    An entry is ``org/name`` optionally followed by a subdir
-    (``org/name/subdir``); a big corpus never dominates the pool.
+    Each entry is parsed by :func:`negatives_source`; a big corpus never
+    dominates the pool.
     """
     per = max(1, -(-max_per_class // len(sources))) if max_per_class else 0
     out = []
     for spec in sources:
-        parts = spec.split("/")
-        nhf = "/".join(parts[:2])
-        sub = "/".join(parts[2:]) or None
-        files = sorted(_all_audio(nhf, "main", sub))
+        nhf, rev, sub = negatives_source(spec)
+        files = sorted(_all_audio(nhf, rev, sub))
         for rel in (_even(files, per) if per else files):
-            out.append((nhf, rel, "main"))
+            out.append((nhf, rel, rev))
     return out
 
 
-def _pooled_dataset_negatives(dataset_ids: list[str], max_per_class: int
-                              ) -> Iterator[tuple[str, dict]]:
+def _pooled_negative_draws(dataset_ids: list[str], max_per_class: int
+                           ) -> Iterator[tuple[str, Any, str, int, int | None]]:
+    """``(dataset_id, dataset_def, audio_key, max_samples, seed)`` per pooled
+    negatives source: each gets an even share of ``max_per_class``, capped
+    again by the source's own ``sample_policy``."""
+    from registry.loaders import load_dataset
+
+    per = max(1, -(-max_per_class // len(dataset_ids))) if max_per_class else 0
+    for did in dataset_ids:
+        neg_def = load_dataset("wake_word", did)
+        fields = neg_def.reference_fields or {}
+        # each pooled negatives source uses ITS OWN sample_policy — a big
+        # unrestricted corpus (e.g. ml_spoken_words) stays capped even when
+        # the parent wake-word dataset's own share (`per`) would ask for more.
+        effective_per, seed = resolve_sample_cap(neg_def, per)
+        yield did, neg_def, fields.get("audio", "audio"), effective_per, seed
+
+
+def _pooled_dataset_negatives(dataset_ids: list[str], max_per_class: int,
+                              failures: list[Exception]) -> Iterator[tuple[str, dict]]:
     """Wake-word negatives pooled from other *registry* datasets, resolved via
     the registry loader and streamed through :func:`stream_audio_dataset` —
     the generic parquet-aware audio path used for STT/VAD positives.
@@ -241,26 +306,24 @@ def _pooled_dataset_negatives(dataset_ids: list[str], max_per_class: int
     corpora only), this handles negatives shipped as parquet row groups
     (e.g. ml_spoken_words), which ``huggingface_hub.list_repo_files``-based
     pooling cannot consume. Each source gets an even share of
-    ``max_per_class`` so one big corpus does not dominate the pool.
+    ``max_per_class`` so one big corpus does not dominate the pool. A source
+    that fails is appended to ``failures`` and the other sources go on.
     """
-    from registry.loaders import load_dataset
-
-    per = max(1, -(-max_per_class // len(dataset_ids))) if max_per_class else 0
-    for did in dataset_ids:
-        neg_def = load_dataset("wake_word", did)
-        fields = neg_def.reference_fields or {}
-        audio_key = fields.get("audio", "audio")
-        # each pooled negatives source uses ITS OWN sample_policy — a big
-        # unrestricted corpus (e.g. ml_spoken_words) stays capped even when
-        # the parent wake-word dataset's own share (`per`) would ask for more.
-        effective_per, seed = resolve_sample_cap(neg_def, per)
-        for sid, sample in stream_audio_dataset(
-                neg_def.source, audio_key=audio_key, extra_keys={},
-                revision=neg_def.source.revision, max_samples=effective_per,
-                seed=seed):
-            sample["label"] = "negative"
-            sample.setdefault("audio_url", None)
-            yield f"{did}/{sid}", sample
+    for did, neg_def, audio_key, effective_per, seed in _pooled_negative_draws(
+            dataset_ids, max_per_class):
+        # The stream interleaves this channel from its first sample, so a
+        # source that cannot load must not end the other channels early.
+        try:
+            for sid, sample in stream_audio_dataset(
+                    neg_def.source, audio_key=audio_key, extra_keys={},
+                    revision=neg_def.source.revision, max_samples=effective_per,
+                    seed=seed):
+                sample["label"] = "negative"
+                sample.setdefault("audio_url", None)
+                yield f"{did}/{sid}", sample
+        except Exception as exc:
+            logger.warning("pooled negatives %s failed: %s", did, exc)
+            failures.append(exc)
 
 
 def _ava_speech_windows(onsets: list, offsets: list, duration_s: float,
@@ -389,13 +452,17 @@ def stream_vad(dataset_def, revision: str, max_per_class: int = 0
         # any speech corpus works as VAD positives. Negatives stay the shared
         # non-speech pool. Lets VAD run across many languages.
         audio_key = fields.get("audio", "audio")
-        for sid, sample in stream_audio_dataset(
-                src, audio_key=audio_key, extra_keys={}, revision=revision,
-                max_samples=max_per_class):
-            sample["label"] = "speech"
-            sample.setdefault("audio_url", None)
-            yield f"speech/{sid}", sample
-        yield from _emit_labelled([], neg, max_per_class, "speech", "non_speech")
+
+        def speech():
+            for sid, sample in stream_audio_dataset(
+                    src, audio_key=audio_key, extra_keys={}, revision=revision,
+                    max_samples=max_per_class):
+                sample["label"] = "speech"
+                sample.setdefault("audio_url", None)
+                yield f"speech/{sid}", sample
+
+        yield from _alternate(
+            speech(), _emit_labelled([], neg, max_per_class, "speech", "non_speech"))
         return
 
     # Audiofolder speech positives (whole repo, or a subset subdir).
@@ -413,10 +480,85 @@ def stream_ww(dataset_def, revision: str, max_per_class: int = 0
     folder, or rows of a ``metadata.csv`` whose label is the wakeword).
     Negatives come from a separate not-wake-word corpus when ``negatives_hf``
     is set (general speech/noise that must never fire — the proper false-accept
-    test), otherwise from the same corpus's other phrases.
+    test), otherwise from the same corpus's other phrases. Pooled
+    ``negatives_dataset_ids`` add a second negatives channel with its own
+    ``max_per_class`` share, so a capped sweep holds up to ``max_per_class``
+    positives and twice that many negatives.
     """
+    pos, neg = ww_clip_selection(dataset_def, revision, max_per_class)
+    # the clips are already picked down to the cap; _emit_ww must not pick again
+    negatives = _emit_ww([], neg, 0)
+    pooled_failures: list[Exception] = []
+    if dataset_def.negatives_dataset_ids:
+        negatives = _alternate(negatives, _pooled_dataset_negatives(
+            dataset_def.negatives_dataset_ids, max_per_class, pooled_failures))
+    yield from _alternate(_emit_ww(pos, [], 0), negatives)
+    # Raised after the last row, so a short sweep is not read as complete.
+    if pooled_failures:
+        raise pooled_failures[0]
+
+
+def ww_sample_ids(dataset_def, revision: str, max_per_class: int = 0) -> list[str]:
+    """The sample ids :func:`stream_ww` yields, in its order, without
+    downloading or decoding a clip.
+
+    Clip ids come from the repo listings; pooled negatives ids come from the
+    parquet row walk. The list can hold ids the sweep does not yield: a clip
+    that fails to download, and a pooled row whose audio cell fails to
+    decode, are missing from the sweep's rows but stay in this list. A pooled
+    source that cannot load raises here, where the sweep only logs it.
+    """
+    pos, neg = ww_clip_selection(dataset_def, revision, max_per_class)
+    negatives: Iterator[str] = (rel for _, rel, _ in neg)
+    if dataset_def.negatives_dataset_ids:
+        pooled = []
+        for did, neg_def, audio_key, effective_per, seed in _pooled_negative_draws(
+                dataset_def.negatives_dataset_ids, max_per_class):
+            locals_ = resolve_parquet_locals(neg_def.source, neg_def.source.revision)
+            rows = _select_parquet_rows(locals_, audio_key, effective_per, seed)
+            if effective_per and seed is None:
+                rows = islice(rows, effective_per)
+            pooled.extend(f"{did}/{_sample_id(row, cell, audio_key, None, n)}"
+                          for n, row, cell in rows)
+        negatives = _alternate(negatives, iter(pooled))
+    return list(_alternate((rel for _, rel, _ in pos), negatives))
+
+
+def ww_clip_selection(dataset_def, revision: str, max_per_class: int = 0
+                      ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
+    """The ``(hf_id, path, revision)`` clips a wake-word sweep draws: positives
+    and the listed negatives, each evenly picked down to ``max_per_class``.
+
+    Pooled ``negatives_dataset_ids`` are not part of this list.
+    """
+    pos, same_neg = _ww_split(dataset_def, revision)
+    if dataset_def.negatives_sources:
+        # pool negatives across several not-wake-word corpora (speech, music,
+        # noise, household sounds) so false-accept rate spans many scenarios;
+        # take an even share from each so a big corpus does not dominate.
+        neg = _pool_negatives(dataset_def.negatives_sources, max_per_class)
+    elif dataset_def.negatives_hf:
+        nhf, rev, _ = negatives_source(dataset_def.negatives_hf)
+        nfiles = _all_audio(nhf, rev, dataset_def.negatives_dir)
+        neg = [(nhf, f, rev) for f in nfiles]
+    else:
+        neg = same_neg
+    if max_per_class:
+        pos = _even(sorted(pos), max_per_class)
+        neg = _even(sorted(neg), max_per_class)
+    return pos, neg
+
+
+def ww_positive_files(dataset_def, revision: str) -> list[tuple[str, str, str]]:
+    """``(hf_id, path, revision)`` of every clip with the phrase in a wake-word dataset."""
+    return _ww_split(dataset_def, revision)[0]
+
+
+def _ww_split(dataset_def, revision: str):
+    """The dataset's own clips: ``(positives, negatives)`` as ``(hf_id, path, revision)``."""
     src = dataset_def.source
-    hf, ww = src.hf_id, dataset_def.wakeword
+    hf = src.hf_id
+    ww = dataset_def.positives_dir or dataset_def.wakeword
     fields = dataset_def.reference_fields or {}
     negset = set(dataset_def.negative_dirs) if dataset_def.negative_dirs else None
 
@@ -444,37 +586,19 @@ def stream_ww(dataset_def, revision: str, max_per_class: int = 0
         same_neg = [(hf, f, revision) for f in files
                     if _phrase(f) not in (ww, None)
                     and (negset is None or _phrase(f) in negset)]
-
-    if dataset_def.negatives_sources:
-        # pool negatives across several not-wake-word corpora (speech, music,
-        # noise, household sounds) so false-accept rate spans many scenarios;
-        # take an even share from each so a big corpus does not dominate.
-        srcs = dataset_def.negatives_sources
-        per = max(1, -(-max_per_class // len(srcs))) if max_per_class else 0
-        neg = []
-        for spec in srcs:
-            # an hf id is ``org/name``; anything after the second / is a subdir
-            parts = spec.split("/")
-            nhf = "/".join(parts[:2])
-            sub = "/".join(parts[2:]) or None
-            files = sorted(_all_audio(nhf, "main", sub or None))
-            for rel in (_even(files, per) if per else files):
-                neg.append((nhf, rel, "main"))
-    elif dataset_def.negatives_hf:
-        nhf, ndir = dataset_def.negatives_hf, dataset_def.negatives_dir
-        nfiles = _all_audio(nhf, "main", ndir)
-        neg = [(nhf, f, "main") for f in nfiles]
-    else:
-        neg = same_neg
-
-    yield from _emit_ww(pos, neg, max_per_class)
-
-    if dataset_def.negatives_dataset_ids:
-        # additional, independent negatives channel — pooled from other
-        # registry datasets (parquet-shaped corpora) on top of whichever of
-        # the above (negatives_sources/negatives_hf/same-corpus) applied.
-        yield from _pooled_dataset_negatives(
-            dataset_def.negatives_dataset_ids, max_per_class)
+    if dataset_def.positives_filter:
+        where = dataset_def.positives_filter
+        folder = (src.subset.rstrip("/") + "/" if src.subset else "") + ww
+        rows = _jsonl_rows(hf, f"{folder}/metadata.jsonl", revision)
+        allowed = {k: [v] if isinstance(v, str) else v for k, v in where.items()}
+        keep = {f"{folder}/{r['file_name']}" for r in rows
+                if all(str(r.get(k)) in vs for k, vs in allowed.items())}
+        pos = [c for c in pos if c[1] in keep]
+    if dataset_def.exclude_dirs:
+        skip = tuple(d.rstrip("/") + "/" for d in dataset_def.exclude_dirs)
+        pos = [c for c in pos if not c[1].startswith(skip)]
+        same_neg = [c for c in same_neg if not c[1].startswith(skip)]
+    return pos, same_neg
 
 
 def stream_manifest_audio(
@@ -566,11 +690,6 @@ def resolve_parquet_locals(
     from huggingface_hub import hf_hub_download
 
     files = _parquet_files(source.hf_id, source.subset, source.split, revision)
-    if not files:
-        raise RuntimeError(
-            f"no parquet files for {source.hf_id} "
-            f"subset={source.subset} split={source.split}"
-        )
     kwargs = {} if etag_timeout is None else {"etag_timeout": etag_timeout}
     return [hf_hub_download(source.hf_id, pfile, repo_type="dataset",
                             revision=revision, **kwargs) for pfile in files]
@@ -618,6 +737,21 @@ def _iter_parquet_rows(
                 position += 1
 
 
+def _select_parquet_rows(
+    locals_: list[str], audio_key: str, max_samples: int, seed: int | None,
+) -> Iterator[tuple[int, dict, Any]]:
+    """The :func:`_iter_parquet_rows` rows a ``(max_samples, seed)`` policy
+    selects that carry audio. Without a seed the head-of-stream cap is the
+    caller's, since it counts only the rows that decode."""
+    selected = resolve_selected_positions(locals_, max_samples, seed)
+    for pos, row, audio_cell in _iter_parquet_rows(locals_, audio_key):
+        if selected is not None and pos not in selected:
+            continue
+        if audio_cell is None:
+            continue
+        yield pos, row, audio_cell
+
+
 def stream_audio_dataset(
     source,
     audio_key: str,
@@ -644,16 +778,11 @@ def stream_audio_dataset(
     import numpy as np
 
     locals_ = resolve_parquet_locals(source, revision)
-    selected = resolve_selected_positions(locals_, max_samples, seed)
 
     count = 0
-    for pos, row, audio_cell in _iter_parquet_rows(locals_, audio_key):
-        if selected is not None and pos not in selected:
-            continue
+    for pos, row, audio_cell in _select_parquet_rows(locals_, audio_key, max_samples, seed):
         if max_samples and count >= max_samples:
             return
-        if audio_cell is None:
-            continue
         array = sr = None
         if isinstance(audio_cell, dict):
             if audio_cell.get("array") is not None:

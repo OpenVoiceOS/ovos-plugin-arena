@@ -42,11 +42,11 @@ rather than as a separate `listener.VAD` pipeline stage.
 Fighters that gate this way carry `"vad-gated"` in `types` alongside
 fighters that add an explicit `listener.VAD` stage
 (`openwakeword-*-silero`, `microwakeword-*-silero`,
-`wakeforge-*-silero`, `precise-onnx-*-silero`), so boards can tell a
+`precise-onnx-*-silero`), so boards can tell a
 gated detector from an ungated one regardless of which mechanism did the
-gating. Each detector that supports it also ships `-speaker`
-(speaker-verification gate) and `-silero-speaker` (both gates) variants
-for the same phrase.
+gating. The openWakeWord 'hey mycroft' family carries the full set of
+`-silero`, `-speaker` and `-silero-speaker` stacks; `microwakeword-*` and
+`precise-onnx-*` carry the `-silero` stack only.
 
 `vosk-ww-*` registers one fighter per phrase rather than one per
 configuration, because Vosk's keyword-spotting grammar is defined by the
@@ -92,5 +92,20 @@ A language or voice variant that changes what is actually being scored
 gets its own fighter file rather than folding into an existing one's
 `langs` list.
 
+## Remote revision audit
+
+Run the read-only audit to compare immutable Hugging Face pins with the refs
+on the remote repositories:
+
+```bash
+python -m arena.cli audit-registry --registry registry
+```
+
+The command reports dataset and model pins when a remote tag or branch names
+a different commit. It reads the remote refs directly and does not use a local
+cache. It never changes a registry file or moves a pin. Branch and tag pins
+are not immutable, so the audit leaves them alone. A person decides whether
+to move a pin after reviewing the report.
+
 ---
-[← Operations](operations.md) · [Home](index.md) · [Dataset review →](dataset-review.md)
+[← Specification](SPECIFICATION.md) · [Home](index.md) · [Dataset review →](dataset-review.md)

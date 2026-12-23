@@ -40,6 +40,47 @@ DROP_GUARD_FRACTION = 0.20
 
 LOCALE_RE = re.compile(r"golden_utterances_([A-Za-z]{2,3}-[A-Za-z]{2,3})\.jsonl$")
 LANG_RE = re.compile(r"^[a-z]{2}-[A-Z]{2}$")
+WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+# Function-word profiles for a conservative split-level content check.
+# Skill-domain terms are excluded so a skill's vocabulary does not decide
+# the language. Rows are listed for review only when the whole split matches
+# another profiled language by a wide margin.
+COMMON_WORDS = {
+    "en": frozenset(
+        (
+            "a an and are as at be been but by can could did do does for from "
+            "had has have he her hers him his i if in into is it its me my no "
+            "not of on or our she so than that the their them there these they "
+            "this to was we were what when where which who will with would you "
+            "your"
+        ).split()
+    ),
+    "fi": frozenset(
+        (
+            "ja on ei en et emme ette eivät se tämä tuo nämä nuo joka mikä mitä "
+            "kuka kun jos mutta tai koska niin myös vain vielä jo nyt sitten "
+            "täällä tuolla minä sinä hän me te he minun sinun hänen meidän "
+            "teidän heidän minua sinua häntä meitä teitä heitä minut sinut "
+            "hänet meidät teidät heidät minulle sinulle hänelle meille teille "
+            "heille minulla sinulla hänellä meillä teillä heillä minussa "
+            "sinussa hänessä meissä teissä heissä minusta sinusta hänestä "
+            "meistä teistä heistä kaikki paljon vähän hyvä olen olet olemme "
+            "olette ovat oli olivat"
+        ).split()
+    ),
+    "sv": frozenset(
+        (
+            "och att det som på är för med av till den ett en jag du han hon "
+            "vi ni de mig dig sig min din hans hennes vår er deras inte också "
+            "mycket kan ska vill har hade var blir blivit nu här där när hur "
+            "vad vem varför om så än men eller utan under över mellan genom "
+            "mot från efter före alla någon något ingenting varje samma annan "
+            "andra första sista två tre många lite mer mest mindre minst i upp "
+            "ut bort hem hit dit sedan då"
+        ).split()
+    ),
+}
 
 GITHUB_API = "https://api.github.com"
 
@@ -63,7 +104,12 @@ def normalize_row(row: dict, repo: str, path: str, file_locale: str | None) -> d
     utterance = row.get("utterance")
     intent_label = row.get("intent_label")
 
-    if not skill_id or not utterance or not intent_label:
+    if (
+        not skill_id
+        or not isinstance(utterance, str)
+        or not utterance
+        or not intent_label
+    ):
         return None
 
     lang = row.get("lang") or file_locale or "en-US"
@@ -239,6 +285,44 @@ def validate_dataset(out_rows) -> list[str]:
             elif row["expected_intent"].endswith(".intent"):
                 errors.append(f"{lang}[{i}]: expected_intent still has .intent suffix")
     return errors
+
+
+def locale_content_warnings(out_rows) -> list[str]:
+    """Return high-confidence locale-content warnings without rejecting rows."""
+    warnings = []
+    for lang, rows in sorted(out_rows.items()):
+        claimed = lang.split("-", 1)[0].lower()
+        if claimed not in COMMON_WORDS or len(rows) < 3:
+            continue
+        words = [
+            word
+            for row in rows
+            for word in WORD_RE.findall((row.get("utterance") or "").casefold())
+        ]
+        total = len(words)
+        if total < 20:
+            continue
+        scores = {
+            profile_lang: sum(word in profile for word in words)
+            for profile_lang, profile in COMMON_WORDS.items()
+        }
+        other_lang, other_score = max(
+            ((key, value) for key, value in scores.items() if key != claimed),
+            key=lambda item: item[1],
+        )
+        if (
+            other_score < 6
+            or other_score / total < 0.15
+            or other_score < scores[claimed] * 2 + 2
+        ):
+            continue
+        for i, row in enumerate(rows):
+            utterance = row.get("utterance") or ""
+            warnings.append(
+                f"{lang}[{i}]: split content looks like {other_lang}, "
+                f"not {claimed}; review row: {utterance}"
+            )
+    return warnings
 
 
 def write_dataset(out_rows, out_dir: str):
@@ -442,6 +526,12 @@ def main(argv=None) -> int:
         for err in errors[:20]:
             print(f"  {err}", file=sys.stderr)
         return 1
+
+    content_warnings = locale_content_warnings(out_rows)
+    if content_warnings:
+        print(f"\nLOCALE CONTENT WARNINGS ({len(content_warnings)}):", file=sys.stderr)
+        for warning in content_warnings:
+            print(f"  {warning}", file=sys.stderr)
 
     write_dataset(out_rows, args.out)
     readme = render_readme(out_rows)

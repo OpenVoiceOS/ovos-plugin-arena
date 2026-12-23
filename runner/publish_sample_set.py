@@ -23,7 +23,11 @@ Sample-id derivation is byte-identical to a real sweep: this module calls
 the exact same :func:`runner.audio_io._sample_id` function
 :func:`runner.audio_io.stream_audio_dataset` uses, over the exact same
 :func:`runner.audio_io._iter_parquet_rows` row-walk, so a manifest's ids
-always match what streaming that dataset would actually produce.
+always match what streaming that dataset would actually produce. A
+wake-word clip dataset (one with a ``wakeword``) is not a parquet corpus:
+its manifest is :func:`runner.audio_io.ww_sample_ids`, built on the same
+clip selection :func:`runner.audio_io.stream_ww` draws from, positives and
+negatives at a per-class depth of ``max_samples``.
 
 A hung per-shard HTTP request against a source corpus (mid-listing, the log
 goes silent for 25+ minutes even with the HF_HUB_ETAG_TIMEOUT/
@@ -42,6 +46,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import fnmatch
+import functools
 import json
 import logging
 import os
@@ -73,6 +78,20 @@ def compute_sample_set(
         raise ValueError(
             f"{dataset_def.dataset_id}: no sample_policy — nothing to publish"
         )
+
+    if getattr(dataset_def, "wakeword", None):
+        from runner.audio_io import ww_sample_ids
+
+        # max_samples is a per-class depth here (see WakeWordBench.iter_samples)
+        sample_ids = ww_sample_ids(dataset_def, revision, policy.max_samples or 0)
+        return {
+            "dataset_id": dataset_def.dataset_id,
+            "lang": dataset_def.lang,
+            "seed": policy.seed,
+            "max_samples": policy.max_samples,
+            "total_rows": len(sample_ids),
+            "sample_ids": sample_ids,
+        }
 
     fields = dataset_def.reference_fields or {}
     audio_key = fields.get("audio", "audio")
@@ -180,33 +199,29 @@ def publish_sample_set(
             commit_message=f"sample-set: {dataset_def.dataset_id}/{dataset_def.lang}",
         )
         log.info("  uploaded %s → %s", path_in_repo, repo)
-        _write_card(api, repo, dataset_def)
+        _write_card(dataset_def, owner)
 
     return manifest
 
 
-def _write_card(api, repo: str, dataset_def) -> None:
-    """Give the repo a card describing what a manifest repository is.
+def _write_card(dataset_def, owner: str) -> None:
+    """Give a repo that holds only manifests a card that says what it is.
 
-    This path creates repos that nothing else ever writes a README into, which
-    is how they came to carry a card naming no funder. Writing one here is what
-    stops that recurring.
-
-    A repo that already carries a prediction publisher's card keeps it. The
-    same repo can hold manifests and prediction rows, the prediction card is
-    the more informative of the two, and this job runs on a schedule — without
-    the check it would overwrite that card every week.
+    A card from another publisher stays: a repo with prediction rows has the
+    card of those rows, which tells a reader more.
     """
-    from runner.dataset_cards import sample_set_card
+    from huggingface_hub import HfApi
 
-    existing = _existing_card(api, repo)
-    if existing and "card-sample-set-manifest" not in existing:
+    from runner.dataset_cards import SAMPLE_SET_TAG, published_card, sample_set_card
+
+    repo, _ = _manifest_repo_and_path(dataset_def, owner)
+    existing = published_card(repo)
+    if existing is not None and SAMPLE_SET_TAG not in existing:
         return
-    card = sample_set_card(dataset_def.dataset_id, dataset_def.lang,
-                           dataset_def.source.hf_id)
+    card = sample_set_card(dataset_def, repo)
     if existing == card:
         return
-    api.upload_file(
+    HfApi().upload_file(
         path_or_fileobj=card.encode("utf-8"),
         path_in_repo="README.md",
         repo_id=repo,
@@ -214,17 +229,6 @@ def _write_card(api, repo: str, dataset_def) -> None:
         commit_message="docs: describe the sample-set manifests this repo holds",
     )
     log.info("  wrote card → %s", repo)
-
-
-def _existing_card(api, repo: str) -> str | None:
-    """The repo's current README, or None when it has none."""
-    from pathlib import Path as _Path
-
-    try:
-        return _Path(api.hf_hub_download(
-            repo, "README.md", repo_type="dataset")).read_text()
-    except Exception:
-        return None
 
 
 def _publish_one(dataset_def, owner: str, dry_run: bool,
@@ -346,6 +350,9 @@ def main(argv=None) -> int:
     for dataset_def in targets:
         label = f"{dataset_def.dataset_id}/{dataset_def.lang}"
 
+        work = functools.partial(_publish_one, dataset_def, args.hf_owner, dry_run,
+                                 args.request_timeout_secs)
+
         if args.skip_existing:
             existing = existing_sample_set(dataset_def, args.hf_owner)
             if existing is not None and sample_set_is_current(existing, dataset_def):
@@ -355,14 +362,12 @@ def main(argv=None) -> int:
                     label, dataset_def.sample_policy.seed,
                     dataset_def.sample_policy.max_samples,
                 )
-                continue
+                if dry_run:
+                    continue
+                work = functools.partial(_write_card, dataset_def, args.hf_owner)
 
         try:
-            run_with_timeout(
-                lambda dd=dataset_def: _publish_one(
-                    dd, args.hf_owner, dry_run, args.request_timeout_secs),
-                args.timeout_secs,
-            )
+            run_with_timeout(work, args.timeout_secs)
         except concurrent.futures.TimeoutError:
             log.error(
                 "%s: timed out after %.0fs — skipping. Rerun with "

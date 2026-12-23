@@ -84,6 +84,7 @@ from arena.rating import (
     fit_bradley_terry,
     to_rating_scale,
 )
+from arena.ww_listing import WakeWordListing, is_false_wake_set, load_listing
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s  %(message)s")
 log = logging.getLogger(__name__)
@@ -577,6 +578,19 @@ def _board_alarm_signals(path: Path, modality: str) -> tuple[bool, bool, int]:
     return all_unranked, no_negatives, rows_dropped
 
 
+def _board_ranked_competitors(path: Path) -> set[str]:
+    """Competitor ids the benchmark board at *path* ranks, read off the
+    published JSON for the same reason as :func:`_board_alarm_signals`."""
+    try:
+        payload = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return set()
+    return {
+        e["competitor_id"] for e in payload.get("entries") or []
+        if not e.get("unranked")
+    }
+
+
 def _write_json_payload(path: Path, payload: dict[str, Any]) -> None:
     if _unchanged(path, payload):
         log.info("Unchanged %s", path)
@@ -727,6 +741,12 @@ def _dataset_info_lookup(prediction_sources: list[str]) -> dict[str, dict[str, A
             entry["license"] = dataset.license
         if dataset.notes:
             entry["notes"] = dataset.notes
+        if dataset.test_set_kind:
+            entry["test_set_kind"] = dataset.test_set_kind
+        if dataset.wakeword:
+            # The frontend splits the wake-word league into one league per
+            # phrase and needs to know which phrase a board tests.
+            entry["wakeword"] = dataset.wakeword
         own_repos = [r for r in hf_repos
                      if r.endswith(f"-bench-{dataset.dataset_id}")]
         if dataset.predictions_hf:
@@ -764,12 +784,13 @@ def _predictions_revision_for(source: str, default_revision: str) -> tuple[str, 
     when the source is a local directory or resolution failed (in which
     case the caller falls back to fetching at *revision_to_fetch* as-is).
 
-    A registry pin that no longer resolves gets no such fallback: falling
-    back would fetch the repo's default ref under a provenance claiming the
-    pinned one, or — once the pin string reaches the fetch — drop a source
-    with live rows as if it held none. ``RevisionNotFoundError`` therefore
-    propagates so the caller records the source as failed and the operator
-    sees which pin went stale.
+    An immutable registry pin is returned without a Hub lookup; the subsequent
+    fetch validates that the commit exists and records the source as failed if
+    it does not. A non-SHA registry pin that no longer resolves gets no
+    fallback: falling back would fetch the repo's default ref under a
+    provenance claiming the pinned one. ``RevisionNotFoundError`` therefore
+    propagates so the caller records the source as failed and the operator sees
+    which pin went stale.
 
     A transient resolution failure (rate limiting, a 5xx, a timeout) is
     retried inside ``resolve_predictions_revision`` before it ever reaches
@@ -836,12 +857,14 @@ def _predictions_revision_for(source: str, default_revision: str) -> tuple[str, 
 
 def cmd_assemble(args: argparse.Namespace) -> int:
     from arena.predictions import (
+        PHRASE_MODALITIES,
         fetch_hf_predictions,
         group_rows,
         iter_predictions,
         iter_predictions_dir,
         read_jsonl,
     )
+    from registry.loaders import list_competitors
     from registry.schemas import INTENT_LEAGUES, Modality
 
     data_dir = Path(args.output)
@@ -1005,9 +1028,15 @@ def cmd_assemble(args: argparse.Namespace) -> int:
     now = _now_iso()
     registry_dataset_langs = _registry_dataset_langs()
     registry_dataset_revisions = _registry_dataset_revisions()
+    registry_primary_metrics = _registry_primary_metrics()
     ww_phrases = _wakeword_phrases()
+    false_wake_datasets = _false_wake_datasets()
+    false_wake_ids = {d.dataset_id for d in false_wake_datasets}
+    ww_competitors = list_competitors("wake_word")
+    ww_competitors_by_id = {c.competitor_id: c for c in ww_competitors}
     unregistered_competitors: dict[str, int] = {}
     trained_on_dropped: dict[str, int] = {}
+    cross_phrase_dropped: dict[str, int] = {}
     all_seen_modalities: set[str] = set()
     any_data = False
     # §alarms — surfaced in assemble-summary.json (docs/operations.md
@@ -1050,6 +1079,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                     chunk_grouped = group_rows(
                         chunk, unregistered=unregistered_competitors,
                         trained_on_dropped=trained_on_dropped,
+                        cross_phrase_dropped=cross_phrase_dropped,
                     )
                     del chunk
                     for key, samples in chunk_grouped.items():
@@ -1129,19 +1159,34 @@ def cmd_assemble(args: argparse.Namespace) -> int:
 
         # Benchmark boards stay per (modality, dataset, lang) — paradigm-pure, so a
         # template engine is never ranked against a keyword engine on metrics.
-        for (modality, dataset_id, lang), samples in sorted(grouped.items()):
+        # A false wake-up corpus ranks only the fighters of featured phrases, read
+        # off the clip boards, so its boards come after every clip board of the lang.
+        ranked_competitors: dict[tuple[str, str, str], set[str]] = {}
+        listing: WakeWordListing | None = None
+        for (modality, dataset_id, lang), samples in sorted(
+                grouped.items(), key=lambda item: (item[0][1] in false_wake_ids, item[0])):
             if modality_scope and modality not in modality_scope:
                 continue
             by_competitor: dict[str, list] = {}
             for sample_rows in samples.values():
                 for competitor_id, row in sample_rows.items():
                     by_competitor.setdefault(competitor_id, []).append(row)
+            if modality == "ww_stream" and dataset_id in false_wake_ids:
+                if listing is None:
+                    listing = load_listing(data_dir, ww_competitors, false_wake_datasets)
+                by_competitor = {
+                    cid: rows for cid, rows in by_competitor.items()
+                    if cid in ww_competitors_by_id
+                    and listing.ranks_on_false_wake_set(ww_competitors_by_id[cid])
+                }
             board_file = f"benchmark-{modality}-{dataset_id}-{lang}.json"
             board_path = data_dir / board_file
             sample_set_ids = _load_sample_set(modality, dataset_id, lang)
             if (modality, dataset_id, lang) in _SAMPLE_SET_LOAD_ERRORS:
                 boards_unmanaged_on_error.append(board_file)
-            input_hash = benchmark_board_input_signature(by_competitor, sample_set_ids)
+            primary_metric = registry_primary_metrics.get(dataset_id)
+            input_hash = benchmark_board_input_signature(
+                by_competitor, sample_set_ids, primary_metric)
             # Skip the O(rounds * samples) bootstrap CI entirely when this
             # board's prediction rows (+ scoring logic) are byte-identical to
             # the last assemble run — same input, same logic, same output, so
@@ -1160,6 +1205,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                     modality, dataset_id, lang, by_competitor, now, input_hash=input_hash,
                     sample_set_ids=sample_set_ids,
                     dataset_revision=registry_dataset_revisions.get(dataset_id),
+                    primary_metric=primary_metric,
                 )
                 _attach_model_sizes(board, modality)
                 board.dataset_info = dataset_info.get(dataset_id)
@@ -1192,6 +1238,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                 boards_without_ranked_fighters.append(board_file)
             if no_negatives:
                 boards_without_negatives.append(board_file)
+            ranked_competitors[(modality, dataset_id, lang)] = (
+                _board_ranked_competitors(board_path))
 
         # Battles + ELO pool by battle group: every plugin that answered the same
         # stimulus in a language competes, so the intent paradigm leagues merge into
@@ -1205,7 +1253,18 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                 # Vote-less leagues get benchmark boards only, no
                 # battles/elo-seed/leaderboard artifacts at all.
                 continue
-            if len(samples) < MIN_BOARD_SAMPLES:
+            ranked: set[str] | None = None
+            if modality in PHRASE_MODALITIES:
+                # On the wake-word ladder only fighters the board ranks battle
+                # or seed a rating: a fighter the board leaves unranked (too
+                # few rows, one class only, a failed run) has no standing on
+                # this phrase to vote on.
+                ranked = ranked_competitors.get((modality, dataset_id, lang), set())
+                if not ranked:
+                    log.info("%s/%s/%s: no ranked fighter — no battles or ELO seed",
+                             modality, dataset_id, lang)
+                    continue
+            elif len(samples) < MIN_BOARD_SAMPLES:
                 # Too little data to rank on is too little to vote on: the
                 # board entries are unranked for the same reason, and a
                 # ladder seeded from a handful of utterances would publish
@@ -1235,7 +1294,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                 on_pin = {
                     competitor_id: row
                     for competitor_id, row in comp_rows.items()
-                    if row_on_pinned_revision(row, pinned_revision)
+                    if (ranked is None or competitor_id in ranked)
+                    and row_on_pinned_revision(row, pinned_revision)
                 }
                 if not on_pin:
                     continue
@@ -1336,7 +1396,8 @@ def cmd_assemble(args: argparse.Namespace) -> int:
 
     if (unregistered_competitors or boards_without_ranked_fighters
             or boards_without_negatives or boards_unmanaged_on_error
-            or rows_dropped_off_revision or trained_on_dropped):
+            or rows_dropped_off_revision or trained_on_dropped
+            or cross_phrase_dropped):
         # Named per modality, like every other artifact this run writes
         # (§assemble scalability — see the matrix-sharding comment on the
         # assemble.yml job), when this run is scoped to one: a sharded
@@ -1363,6 +1424,7 @@ def cmd_assemble(args: argparse.Namespace) -> int:
                 "boards_unmanaged_on_error": sorted(boards_unmanaged_on_error),
                 "rows_dropped_off_revision": rows_dropped_off_revision,
                 "trained_on_rows_excluded": dict(sorted(trained_on_dropped.items())),
+                "cross_phrase_rows_excluded": dict(sorted(cross_phrase_dropped.items())),
             },
         )
 
@@ -1420,14 +1482,14 @@ def _attach_model_sizes(board, modality: str) -> None:
     registry entry can't be resolved at all — get ``model_mb = None``,
     never a fabricated 0."""
     try:
-        from registry.loaders import list_competitors
+        from registry.loaders import fighter_pool, list_competitors
     except ImportError:
         return
     from arena.model_size import likely_hf_repo_id, model_repo_size_mb
 
     repos: dict[str, str | None] = {}
     try:
-        for comp in list_competitors(modality):
+        for comp in list_competitors(fighter_pool(modality)):
             repo_id = getattr(comp, "model_hf_repo", None)
             if not repo_id:
                 model = getattr(comp, "model", None)
@@ -1456,6 +1518,13 @@ def _wakeword_phrases() -> dict[str, str]:
         if hotwords:
             phrases[comp.competitor_id] = next(iter(hotwords))
     return phrases
+
+
+def _false_wake_datasets() -> list:
+    """The false wake-up corpora: stream sets with no wake word."""
+    from registry.loaders import list_datasets
+
+    return [d for d in list_datasets("ww_stream") if is_false_wake_set(d)]
 
 
 def _clean_merged_artifacts(data_dir: Path, modalities: set) -> None:
@@ -1510,6 +1579,13 @@ def _registry_dataset_revisions() -> dict[str, str | None]:
         d.dataset_id: d.source.revision if isinstance(d.source, HuggingFaceSource) else None
         for d in list_datasets()
     }
+
+
+def _registry_primary_metrics() -> dict[str, str]:
+    """``dataset_id -> primary_metric`` for every dataset that overrides its modality's."""
+    from registry.loaders import list_datasets
+
+    return {d.dataset_id: d.primary_metric for d in list_datasets() if d.primary_metric}
 
 
 def _registry_battle_groups() -> set[str]:
@@ -1753,7 +1829,8 @@ def merge_assemble_summaries(payloads: list[dict[str, Any]]) -> dict[str, Any]:
     step reads (§alarms, docs/operations.md "Alarms").
 
     Every field is combined, never overwritten: ``unregistered_competitors_
-    excluded`` and ``trained_on_rows_excluded`` counts are summed per key,
+    excluded``, ``trained_on_rows_excluded`` and ``cross_phrase_rows_
+    excluded`` counts are summed per key,
     ``boards_without_ranked_fighters``/``boards_unmanaged_on_error`` are
     unions, and ``rows_dropped_off_revision`` is a total across every leg.
     A leg with nothing to report never uploads a summary at all
@@ -1762,6 +1839,7 @@ def merge_assemble_summaries(payloads: list[dict[str, Any]]) -> dict[str, Any]:
     """
     unregistered: dict[str, int] = {}
     trained_on: dict[str, int] = {}
+    cross_phrase: dict[str, int] = {}
     boards: set[str] = set()
     boards_no_negatives: set[str] = set()
     boards_error: set[str] = set()
@@ -1772,6 +1850,8 @@ def merge_assemble_summaries(payloads: list[dict[str, Any]]) -> dict[str, Any]:
             unregistered[competitor_id] = unregistered.get(competitor_id, 0) + count
         for pair, count in (payload.get("trained_on_rows_excluded") or {}).items():
             trained_on[pair] = trained_on.get(pair, 0) + count
+        for pair, count in (payload.get("cross_phrase_rows_excluded") or {}).items():
+            cross_phrase[pair] = cross_phrase.get(pair, 0) + count
         boards.update(payload.get("boards_without_ranked_fighters") or [])
         boards_no_negatives.update(payload.get("boards_without_negatives") or [])
         boards_error.update(payload.get("boards_unmanaged_on_error") or [])
@@ -1784,6 +1864,7 @@ def merge_assemble_summaries(payloads: list[dict[str, Any]]) -> dict[str, Any]:
         "boards_unmanaged_on_error": sorted(boards_error),
         "rows_dropped_off_revision": rows_dropped,
         "trained_on_rows_excluded": dict(sorted(trained_on.items())),
+        "cross_phrase_rows_excluded": dict(sorted(cross_phrase.items())),
     }
 
 
@@ -2309,8 +2390,25 @@ def _index_entry(path: Path, count_key: str) -> dict[str, Any]:
     return entry
 
 
+def _hidden_wake_word_board(listing: WakeWordListing, entry: dict[str, Any]) -> bool:
+    """Whether an index entry is a wake-word board the site leaves out: a clip
+    board that compares no real models, a stream board of a set that is not a
+    registered false wake-up set, or a false wake-up board of a language with no
+    listed clip board or with no fighter left on it."""
+    modality, dataset_id, lang = entry["modality"], entry["dataset_id"], entry["lang"]
+    if dataset_id in listing.false_wake_sets and entry["count"] == 0:
+        return True
+    return listing.is_hidden(modality, dataset_id, lang)
+
+
 def cmd_export_index(args: argparse.Namespace) -> int:
+    registry_root = Path(args.registry).resolve()
+    if str(registry_root.parent) not in sys.path:
+        sys.path.insert(0, str(registry_root.parent))
+    from registry.loaders import list_competitors
+
     data_dir = Path(args.data_dir)
+    listing = load_listing(data_dir, list_competitors("wake_word"), _false_wake_datasets())
     index: dict[str, Any] = {"generated_at": _now_iso()}
     for key in ("leaderboards", "benchmarks", "battles_pools", "freeform_pools"):
         index[key] = []
@@ -2318,7 +2416,10 @@ def cmd_export_index(args: argparse.Namespace) -> int:
         index["leaderboards"].append(_index_entry(path, "leaderboards"))
     predictions_revisions: dict[str, str] = {}
     for path in sorted(data_dir.glob("benchmark-*.json")):
-        index["benchmarks"].append(_index_entry(path, "benchmarks"))
+        entry = _index_entry(path, "benchmarks")
+        if _hidden_wake_word_board(listing, entry):
+            continue
+        index["benchmarks"].append(entry)
         payload = json.loads(path.read_text())
         predictions_revisions.update(payload.get("predictions_revisions") or {})
     if predictions_revisions:
@@ -2332,7 +2433,9 @@ def cmd_export_index(args: argparse.Namespace) -> int:
         if "-freeform-" in path.name:
             index["freeform_pools"].append(_index_entry(path, "freeform_pools"))
         else:
-            index["battles_pools"].append(_index_entry(path, "battles_pools"))
+            entry = _index_entry(path, "battles_pools")
+            if not _hidden_wake_word_board(listing, entry):
+                index["battles_pools"].append(entry)
     index["has_bestiary"] = (data_dir / "competitors.json").exists()
     # Only leagues with a ranked board are offered as tabs — a league whose
     # fighters nobody has swept yet has nothing to show, and the site should
@@ -2657,6 +2760,23 @@ def cmd_validate_registry(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit_registry(args: argparse.Namespace) -> int:
+    """Report remote Hugging Face refs that differ from immutable registry pins."""
+    registry_root = Path(args.registry).resolve()
+    if str(registry_root.parent) not in sys.path:
+        sys.path.insert(0, str(registry_root.parent))
+    from registry.audit import audit_registry
+
+    report, errors = audit_registry(registry_root)
+    for line in report:
+        print(line)
+    for error in errors:
+        print(error, file=sys.stderr)
+    if not report and not errors:
+        print("No immutable pinned revision has a differing remote ref.")
+    return 1 if errors else 0
+
+
 def cmd_audit_seeds(args: argparse.Namespace) -> int:
     """Diagnostic report on the seed-battle weight cap (§4, A1.3).
 
@@ -2742,6 +2862,7 @@ def main(argv=None):
                         "committed one (offline fixture/snapshot)")
 
     p = sub.add_parser("export-index", help="Regenerate data/index.json")
+    p.add_argument("--registry", default="registry")
     p.add_argument("--data-dir", default="frontend-static/public/data")
     p.add_argument("--output", default="frontend-static/public/data/index.json")
 
@@ -2764,6 +2885,12 @@ def main(argv=None):
     p = sub.add_parser(
         "validate-registry",
         help="Strictly validate every registry competitor/dataset JSON file",
+    )
+    p.add_argument("--registry", default="registry")
+
+    p = sub.add_parser(
+        "audit-registry",
+        help="Report remote Hugging Face refs that differ from immutable registry pins",
     )
     p.add_argument("--registry", default="registry")
 
@@ -2799,6 +2926,7 @@ def main(argv=None):
         "export-bestiary": cmd_export_bestiary,
         "export-evidence": cmd_export_evidence,
         "validate-registry": cmd_validate_registry,
+        "audit-registry": cmd_audit_registry,
         "audit-seeds": cmd_audit_seeds,
         "prune-data": cmd_prune_data,
         "merge-assemble-summaries": cmd_merge_assemble_summaries,

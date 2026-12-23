@@ -1,10 +1,17 @@
 """The funding block is defined once and cannot be dropped on the way out."""
-import pytest
+from types import SimpleNamespace
 
+import huggingface_hub
+import pytest
+from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+from registry.schemas import SamplePolicy
+from runner import publish_sample_set
 from runner.dataset_cards import (
     FUNDING_BLOCK,
     MissingFundingBlock,
     check_funding_block,
+    relicensed_card,
 )
 
 
@@ -14,6 +21,9 @@ class _Source:
 
 class _EvalDef:
     source = _Source
+    dataset_id = "intents-for-eval"
+    display_name = None
+    license = "apache-2.0"
 
 
 class _Adapter:
@@ -98,103 +108,97 @@ def test_a_publisher_refuses_to_upload_a_card_missing_the_block(monkeypatch, tmp
     assert api.uploaded_folders == []
 
 
-class TestSampleSetCard:
-    """The card the manifest publisher writes."""
+class _Hub:
+    """The Hub with one README, or the error that reading it raises."""
 
-    def test_a_manifest_repo_is_not_described_as_holding_predictions(self):
-        from runner.dataset_cards import sample_set_card
+    def __init__(self, readme):
+        self.readme = readme
+        self.uploaded = {}
 
-        card = sample_set_card("minds14", "en-US", "OpenVoiceOS/minds14")
-        assert "holds manifests rather than predictions" in card
-        assert "predictions/<lang>/" not in card
+    def download(self, tmp_path):
+        def hf_hub_download(repo, path, repo_type=None, force_download=False, **kw):
+            assert (repo, path) == ("OpenVoiceOS/ovos-stt-bench-minds14", "README.md")
+            assert force_download, "a cached copy must not stand in for the card"
+            if isinstance(self.readme, Exception):
+                raise self.readme
+            (tmp_path / "README.md").write_text(self.readme)
+            return str(tmp_path / "README.md")
+        return hf_hub_download
+
+    def create_repo(self, *a, **kw):
+        pass
+
+    def upload_file(self, *, path_or_fileobj, path_in_repo, repo_id, **kw):
+        assert repo_id == "OpenVoiceOS/ovos-stt-bench-minds14"
+        self.uploaded[path_in_repo] = path_or_fileobj.decode()
 
 
-class TestSampleSetPublisherWritesACard:
-    """The path that creates manifest repos is the path that must card them."""
+NOT_FOUND = EntryNotFoundError("404")
+MINDS = SimpleNamespace(
+    dataset_id="minds14", lang="en-US", display_name=None, license="cc-by-4.0", role="eval",
+    modality=SimpleNamespace(value="stt"), predictions_hf=None,
+    source=SimpleNamespace(hf_id="PolyAI/minds14", revision="main"),
+    sample_policy=SamplePolicy(max_samples=1, seed=0))
+MANIFEST = {"sample_ids": ["1"], "total_rows": 1, "seed": 0, "max_samples": 1}
 
-    class _Source:
-        hf_id = "OpenVoiceOS/minds14"
 
-    class _Modality:
-        value = "stt"
+@pytest.fixture
+def publish(monkeypatch, tmp_path):
+    """Run the weekly job over one dataset, with a given README on the Hub."""
+    def run(readme, *args, manifest=None):
+        hub = _Hub(readme)
+        monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: hub)
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.download(tmp_path))
+        monkeypatch.setattr("registry.loaders.list_datasets", lambda modality=None: [MINDS])
+        monkeypatch.setattr("runner.intent_bench.resolve_revision", lambda *a, **k: "rev")
+        monkeypatch.setattr(publish_sample_set, "existing_sample_set", lambda *a: manifest)
+        monkeypatch.setattr(publish_sample_set, "compute_sample_set", lambda *a, **k: MANIFEST)
+        return publish_sample_set.main(list(args) or ["--upload", "--skip-existing"]), hub.uploaded
+    return run
 
-    class _DatasetDef:
-        dataset_id = "minds14"
-        lang = "en-US"
-        source = None
-        modality = None
 
-    def _dataset_def(self):
-        d = self._DatasetDef()
-        d.source = self._Source()
-        d.modality = self._Modality()
-        return d
+def test_a_new_manifest_repo_gets_a_card(publish):
+    code, uploaded = publish(NOT_FOUND)
+    assert code == 0
+    assert set(uploaded) == {"sample_sets/en_US.json", "README.md"}
+    card = uploaded["README.md"]
+    assert FUNDING_BLOCK in card
+    assert "license: cc-by-4.0\n" in card, "the card has the licence of the source set"
+    assert "live in the benchmark repository" not in card
+    assert "then go to this repository too" in card
 
-    class _Api:
-        def __init__(self, existing=None):
-            self.existing = existing
-            self.uploaded = []
 
-        def hf_hub_download(self, repo, path, repo_type=None):
-            if self.existing is None:
-                raise FileNotFoundError(path)
-            import tempfile
-            f = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
-            f.write(self.existing)
-            f.close()
-            return f.name
+def test_a_repo_that_has_its_manifest_gets_the_missing_card(publish):
+    assert publish(NOT_FOUND, manifest=MANIFEST)[1].keys() == {"README.md"}
 
-        def upload_file(self, **kw):
-            self.uploaded.append(kw)
 
-    def test_a_repo_with_no_card_gets_one(self):
-        from runner.publish_sample_set import _write_card
+def test_a_dry_run_writes_no_card(publish):
+    assert publish(NOT_FOUND, "--skip-existing", manifest=MANIFEST) == (0, {})
 
-        api = self._Api(existing=None)
-        _write_card(api, "OpenVoiceOS/ovos-stt-bench-minds14", self._dataset_def())
-        assert len(api.uploaded) == 1
-        assert api.uploaded[0]["path_in_repo"] == "README.md"
-        assert FUNDING_BLOCK in api.uploaded[0]["path_or_fileobj"].decode()
 
-    def test_a_prediction_publishers_card_is_left_alone(self):
-        """This job runs weekly; without the check it would overwrite the
-        richer prediction card every time."""
-        from runner.media_bench import dataset_card
-        from runner.publish_sample_set import _write_card
+@pytest.mark.parametrize("error", [
+    LocalEntryNotFoundError("503, and nothing in the cache"),
+    ConnectionError("reset"),
+    TimeoutError("read"),
+])
+def test_a_card_that_cannot_be_read_is_never_replaced(publish, error):
+    code, uploaded = publish(error, manifest=MANIFEST)
+    assert (code, uploaded) == (1, {})
 
-        prediction_card = dataset_card(_Adapter, "minds14", _EvalDef, ["en-US"])
-        api = self._Api(existing=prediction_card)
-        _write_card(api, "OpenVoiceOS/ovos-stt-bench-minds14", self._dataset_def())
-        assert api.uploaded == []
 
-    def test_an_unchanged_card_is_not_rewritten(self):
-        from runner.dataset_cards import sample_set_card
-        from runner.publish_sample_set import _write_card
+def test_the_card_of_a_prediction_publisher_stays(publish):
+    from runner.media_bench import dataset_card
 
-        current = sample_set_card("minds14", "en-US", "OpenVoiceOS/minds14")
-        api = self._Api(existing=current)
-        _write_card(api, "OpenVoiceOS/ovos-stt-bench-minds14", self._dataset_def())
-        assert api.uploaded == []
+    card = dataset_card(_Adapter, "minds14", _EvalDef, ["en-US"])
+    assert publish(card, manifest=MANIFEST) == (0, {})
 
-    def test_publishing_a_manifest_cards_the_repo(self, monkeypatch):
-        """The call site, not just the helper: a publish writes both files.
 
-        The other cells here drive ``_write_card`` directly, so they stay
-        green if the call is dropped from :func:`publish_sample_set`.
-        """
-        import huggingface_hub
+def test_an_empty_card_of_another_writer_stays(publish):
+    assert publish("", manifest=MANIFEST) == (0, {})
 
-        from runner import publish_sample_set as mod
 
-        api = self._Api(existing=None)
-        monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
-        monkeypatch.setattr(api, "create_repo", lambda *a, **k: None,
-                            raising=False)
-        monkeypatch.setattr(mod, "compute_sample_set", lambda *a, **k: {
-            "sample_ids": ["1"], "total_rows": 1, "seed": 0, "max_samples": 1})
-
-        mod.publish_sample_set(self._dataset_def(), "rev", "OpenVoiceOS",
-                               dry_run=False)
-
-        written = {u["path_in_repo"] for u in api.uploaded}
-        assert "README.md" in written
+def test_the_weekly_run_and_the_licence_rewrite_agree(publish):
+    """Each leaves the card of the other alone, so the two never take turns."""
+    card = publish(NOT_FOUND, manifest=MANIFEST)[1]["README.md"]
+    assert publish(card, manifest=MANIFEST) == (0, {})
+    assert relicensed_card(card, MINDS, "repo") == card
