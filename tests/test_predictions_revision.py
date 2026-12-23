@@ -241,3 +241,47 @@ class TestAssembleEmbedsRevisions:
         import json
         payload = json.loads(board_path.read_text())
         assert payload.get("predictions_revisions") in (None, {})
+
+
+class TestIssue252Regressions:
+    def test_immutable_prediction_sha_skips_hub_lookup(self):
+        sha = "fd531e17daaa9c5a9f9c321881d97250e944e36f"
+        with patch("huggingface_hub.HfApi") as MockApi:
+            resolved = resolve_predictions_revision(
+                "OpenVoiceOS/ovos-vad-bench-speech-vs-nonspeech-en-US",
+                revision=sha,
+            )
+        assert resolved == sha
+        MockApi.assert_not_called()
+
+    def test_vad_prediction_pins_match_published_boards(self):
+        import json
+
+        from arena.metrics import is_pinned_revision
+        from registry.loaders import REGISTRY_ROOT, list_datasets
+
+        data_dir = REGISTRY_ROOT.parent / "frontend-static" / "public" / "data"
+        board_revisions = {}
+        for path in data_dir.glob("benchmark-vad-*.json"):
+            board = json.loads(path.read_text())
+            for repo, sha in (board.get("predictions_revisions") or {}).items():
+                board_revisions.setdefault(repo, set()).add(sha)
+
+        datasets = {
+            dataset.predictions_hf: dataset
+            for dataset in list_datasets("vad")
+            if dataset.predictions_hf
+        }
+        assert set(datasets) == set(board_revisions)
+
+        problems = []
+        for repo, dataset in sorted(datasets.items()):
+            revision = dataset.predictions_revision
+            if not is_pinned_revision(revision):
+                problems.append(f"{repo}: unpinned ({revision!r})")
+            elif board_revisions[repo] != {revision}:
+                problems.append(
+                    f"{repo}: registry {revision} != board "
+                    f"{sorted(board_revisions[repo])}"
+                )
+        assert problems == []

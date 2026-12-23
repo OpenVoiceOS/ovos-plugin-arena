@@ -784,12 +784,13 @@ def _predictions_revision_for(source: str, default_revision: str) -> tuple[str, 
     when the source is a local directory or resolution failed (in which
     case the caller falls back to fetching at *revision_to_fetch* as-is).
 
-    A registry pin that no longer resolves gets no such fallback: falling
-    back would fetch the repo's default ref under a provenance claiming the
-    pinned one, or — once the pin string reaches the fetch — drop a source
-    with live rows as if it held none. ``RevisionNotFoundError`` therefore
-    propagates so the caller records the source as failed and the operator
-    sees which pin went stale.
+    An immutable registry pin is returned without a Hub lookup; the subsequent
+    fetch validates that the commit exists and records the source as failed if
+    it does not. A non-SHA registry pin that no longer resolves gets no
+    fallback: falling back would fetch the repo's default ref under a
+    provenance claiming the pinned one. ``RevisionNotFoundError`` therefore
+    propagates so the caller records the source as failed and the operator sees
+    which pin went stale.
 
     A transient resolution failure (rate limiting, a 5xx, a timeout) is
     retried inside ``resolve_predictions_revision`` before it ever reaches

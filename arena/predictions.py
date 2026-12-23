@@ -27,6 +27,7 @@ from huggingface_hub.utils import (
     RevisionNotFoundError,
 )
 
+from arena.metrics import is_pinned_revision
 from arena.models import PredictionRow
 
 logger = logging.getLogger(__name__)
@@ -247,7 +248,8 @@ def resolve_predictions_revision(repo_id: str, revision: str = "main") -> str:
     change under it after the board is published. Memoized per
     ``repo_id@revision`` for the life of the process (see
     ``_revision_cache``) — a fresh process re-resolves, since a floating
-    ref like ``main`` can move between runs.
+    ref like ``main`` can move between runs. A revision that is already a
+    40-character commit SHA is returned directly, without a Hub lookup.
 
     A transient Hub failure (rate limiting, a 5xx, a timeout) is retried
     with the same bounded backoff ``fetch_hf_predictions`` uses
@@ -260,6 +262,10 @@ def resolve_predictions_revision(repo_id: str, revision: str = "main") -> str:
     key = f"{repo_id}@{revision}"
     if key in _revision_cache:
         return _revision_cache[key]
+
+    if is_pinned_revision(revision):
+        _revision_cache[key] = revision
+        return revision
 
     from huggingface_hub import HfApi
 
