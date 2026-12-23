@@ -369,7 +369,7 @@ def test_the_rewrite_command_reports_a_bad_card_and_carries_on(hub, capsys, monk
     assert "4 in, 2 matched and done, 1 failed, 1 unmatched" in out
 
 
-def test_the_rewrite_command_replaces_no_card_when_the_hub_does_not_answer(hub, capsys, monkeypatch):
+def test_the_rewrite_command_replaces_no_card_that_it_cannot_read(hub, capsys, monkeypatch):
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     def unreachable(*a, **kw):

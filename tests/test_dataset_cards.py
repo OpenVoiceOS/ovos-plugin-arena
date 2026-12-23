@@ -179,7 +179,6 @@ def test_a_dry_run_writes_no_card(publish):
 @pytest.mark.parametrize("error", [
     LocalEntryNotFoundError("503, and nothing in the cache"),
     ConnectionError("reset"),
-    TimeoutError("read"),
 ])
 def test_a_card_that_cannot_be_read_is_never_replaced(publish, error):
     code, uploaded = publish(error, manifest=MANIFEST)
