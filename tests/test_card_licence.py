@@ -250,7 +250,7 @@ def hub(monkeypatch, tmp_path):
                   list(files))
     monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **kw: api)
 
-    def download(repo, filename, repo_type=None):
+    def download(repo, filename, repo_type=None, force_download=False):
         path = tmp_path / "hub" / repo / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(files[(repo, filename)])
@@ -353,7 +353,7 @@ def test_the_rewrite_command_reports_a_bad_card_and_carries_on(hub, capsys, monk
 
     download = hh.hf_hub_download
 
-    def broken_for_mtop(repo, filename, repo_type=None):
+    def broken_for_mtop(repo, filename, repo_type=None, force_download=False):
         path = download(repo, filename, repo_type=repo_type)
         if repo.endswith("mtop-en-US") and filename == "README.md":
             Path(path).write_text("---\nlicense: apache-2.0\nno end\n")
@@ -367,6 +367,18 @@ def test_the_rewrite_command_reports_a_bad_card_and_carries_on(hub, capsys, monk
         "OpenVoiceOS/ovos-stt-bench-edacc-en-GB",
         "OpenVoiceOS/ovos-stt-bench-lafrescat-ca-ES"]
     assert "4 in, 2 matched and done, 1 failed, 1 unmatched" in out
+
+
+def test_the_rewrite_command_replaces_no_card_that_it_cannot_read(hub, capsys, monkeypatch):
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    def unreachable(*a, **kw):
+        raise LocalEntryNotFoundError("503")
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", unreachable)
+    assert dataset_cards.main(["--apply"]) == 1
+    assert hub.uploaded_files == []
+    assert "4 in, 0 matched and done, 3 failed, 1 unmatched" in capsys.readouterr().out
 
 
 def test_autorun_skips_text_leagues_of_an_nd_set(monkeypatch):

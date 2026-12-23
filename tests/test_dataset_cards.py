@@ -1,10 +1,17 @@
 """The funding block is defined once and cannot be dropped on the way out."""
-import pytest
+from types import SimpleNamespace
 
+import huggingface_hub
+import pytest
+from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+from registry.schemas import SamplePolicy
+from runner import publish_sample_set
 from runner.dataset_cards import (
     FUNDING_BLOCK,
     MissingFundingBlock,
     check_funding_block,
+    relicensed_card,
 )
 
 
@@ -99,3 +106,98 @@ def test_a_publisher_refuses_to_upload_a_card_missing_the_block(monkeypatch, tmp
         intent_bench.upload_predictions(bench_dir, "intents-for-eval", _EvalDef)
     assert api.uploaded_files == []
     assert api.uploaded_folders == []
+
+
+class _Hub:
+    """The Hub with one README, or the error that reading it raises."""
+
+    def __init__(self, readme):
+        self.readme = readme
+        self.uploaded = {}
+
+    def download(self, tmp_path):
+        def hf_hub_download(repo, path, repo_type=None, force_download=False, **kw):
+            assert (repo, path) == ("OpenVoiceOS/ovos-stt-bench-minds14", "README.md")
+            assert force_download, "a cached copy must not stand in for the card"
+            if isinstance(self.readme, Exception):
+                raise self.readme
+            (tmp_path / "README.md").write_text(self.readme)
+            return str(tmp_path / "README.md")
+        return hf_hub_download
+
+    def create_repo(self, *a, **kw):
+        pass
+
+    def upload_file(self, *, path_or_fileobj, path_in_repo, repo_id, **kw):
+        assert repo_id == "OpenVoiceOS/ovos-stt-bench-minds14"
+        self.uploaded[path_in_repo] = path_or_fileobj.decode()
+
+
+NOT_FOUND = EntryNotFoundError("404")
+MINDS = SimpleNamespace(
+    dataset_id="minds14", lang="en-US", display_name=None, license="cc-by-4.0", role="eval",
+    modality=SimpleNamespace(value="stt"), predictions_hf=None,
+    source=SimpleNamespace(hf_id="PolyAI/minds14", revision="main"),
+    sample_policy=SamplePolicy(max_samples=1, seed=0))
+MANIFEST = {"sample_ids": ["1"], "total_rows": 1, "seed": 0, "max_samples": 1}
+
+
+@pytest.fixture
+def publish(monkeypatch, tmp_path):
+    """Run the weekly job over one dataset, with a given README on the Hub."""
+    def run(readme, *args, manifest=None):
+        hub = _Hub(readme)
+        monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: hub)
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", hub.download(tmp_path))
+        monkeypatch.setattr("registry.loaders.list_datasets", lambda modality=None: [MINDS])
+        monkeypatch.setattr("runner.intent_bench.resolve_revision", lambda *a, **k: "rev")
+        monkeypatch.setattr(publish_sample_set, "existing_sample_set", lambda *a: manifest)
+        monkeypatch.setattr(publish_sample_set, "compute_sample_set", lambda *a, **k: MANIFEST)
+        return publish_sample_set.main(list(args) or ["--upload", "--skip-existing"]), hub.uploaded
+    return run
+
+
+def test_a_new_manifest_repo_gets_a_card(publish):
+    code, uploaded = publish(NOT_FOUND)
+    assert code == 0
+    assert set(uploaded) == {"sample_sets/en_US.json", "README.md"}
+    card = uploaded["README.md"]
+    assert FUNDING_BLOCK in card
+    assert "license: cc-by-4.0\n" in card, "the card has the licence of the source set"
+    assert "live in the benchmark repository" not in card
+    assert "then go to this repository too" in card
+
+
+def test_a_repo_that_has_its_manifest_gets_the_missing_card(publish):
+    assert publish(NOT_FOUND, manifest=MANIFEST)[1].keys() == {"README.md"}
+
+
+def test_a_dry_run_writes_no_card(publish):
+    assert publish(NOT_FOUND, "--skip-existing", manifest=MANIFEST) == (0, {})
+
+
+@pytest.mark.parametrize("error", [
+    LocalEntryNotFoundError("503, and nothing in the cache"),
+    ConnectionError("reset"),
+])
+def test_a_card_that_cannot_be_read_is_never_replaced(publish, error):
+    code, uploaded = publish(error, manifest=MANIFEST)
+    assert (code, uploaded) == (1, {})
+
+
+def test_the_card_of_a_prediction_publisher_stays(publish):
+    from runner.media_bench import dataset_card
+
+    card = dataset_card(_Adapter, "minds14", _EvalDef, ["en-US"])
+    assert publish(card, manifest=MANIFEST) == (0, {})
+
+
+def test_an_empty_card_of_another_writer_stays(publish):
+    assert publish("", manifest=MANIFEST) == (0, {})
+
+
+def test_the_weekly_run_and_the_licence_rewrite_agree(publish):
+    """Each leaves the card of the other alone, so the two never take turns."""
+    card = publish(NOT_FOUND, manifest=MANIFEST)[1]["README.md"]
+    assert publish(card, manifest=MANIFEST) == (0, {})
+    assert relicensed_card(card, MINDS, "repo") == card

@@ -46,6 +46,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import fnmatch
+import functools
 import json
 import logging
 import os
@@ -198,8 +199,36 @@ def publish_sample_set(
             commit_message=f"sample-set: {dataset_def.dataset_id}/{dataset_def.lang}",
         )
         log.info("  uploaded %s → %s", path_in_repo, repo)
+        _write_card(dataset_def, owner)
 
     return manifest
+
+
+def _write_card(dataset_def, owner: str) -> None:
+    """Give a repo that holds only manifests a card that says what it is.
+
+    A card from another publisher stays: a repo with prediction rows has the
+    card of those rows, which tells a reader more.
+    """
+    from huggingface_hub import HfApi
+
+    from runner.dataset_cards import SAMPLE_SET_TAG, published_card, sample_set_card
+
+    repo, _ = _manifest_repo_and_path(dataset_def, owner)
+    existing = published_card(repo)
+    if existing is not None and SAMPLE_SET_TAG not in existing:
+        return
+    card = sample_set_card(dataset_def, repo)
+    if existing == card:
+        return
+    HfApi().upload_file(
+        path_or_fileobj=card.encode("utf-8"),
+        path_in_repo="README.md",
+        repo_id=repo,
+        repo_type="dataset",
+        commit_message="docs: describe the sample-set manifests this repo holds",
+    )
+    log.info("  wrote card → %s", repo)
 
 
 def _publish_one(dataset_def, owner: str, dry_run: bool,
@@ -321,6 +350,9 @@ def main(argv=None) -> int:
     for dataset_def in targets:
         label = f"{dataset_def.dataset_id}/{dataset_def.lang}"
 
+        work = functools.partial(_publish_one, dataset_def, args.hf_owner, dry_run,
+                                 args.request_timeout_secs)
+
         if args.skip_existing:
             existing = existing_sample_set(dataset_def, args.hf_owner)
             if existing is not None and sample_set_is_current(existing, dataset_def):
@@ -330,14 +362,12 @@ def main(argv=None) -> int:
                     label, dataset_def.sample_policy.seed,
                     dataset_def.sample_policy.max_samples,
                 )
-                continue
+                if dry_run:
+                    continue
+                work = functools.partial(_write_card, dataset_def, args.hf_owner)
 
         try:
-            run_with_timeout(
-                lambda dd=dataset_def: _publish_one(
-                    dd, args.hf_owner, dry_run, args.request_timeout_secs),
-                args.timeout_secs,
-            )
+            run_with_timeout(work, args.timeout_secs)
         except concurrent.futures.TimeoutError:
             log.error(
                 "%s: timed out after %.0fs — skipping. Rerun with "

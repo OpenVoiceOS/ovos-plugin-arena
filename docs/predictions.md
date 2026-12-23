@@ -45,7 +45,7 @@ set. Two test sets that share one training set each have their own repos.
 
 | Path | What it holds | Written by |
 |---|---|---|
-| `README.md` | The dataset card. It declares one split per language and names the funder. | the benchmark upload |
+| `README.md` | The dataset card. It declares one split per language and names the funder. A repo with manifests and no card gets a card that describes the manifests. | the benchmark upload, `python -m runner.publish_sample_set` |
 | `predictions/<lang>/<competitor_id>.jsonl` | Every row of one fighter in one language. | the benchmark upload, the fleet runner, the queue daemon |
 | `audio/<lang>/<competitor_id>/<text>.wav` | TTS only: the clip a fighter synthesised for a prompt. | the TTS benchmark upload |
 | `sample_sets/<lang>.json` | The sample ids a capped dataset scores. The hyphen in `<lang>` becomes an underscore, for example `sample_sets/en_US.json`. | `python -m runner.publish_sample_set` |

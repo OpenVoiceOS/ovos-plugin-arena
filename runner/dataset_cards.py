@@ -252,6 +252,59 @@ def relicensed_card(card: str, eval_def: Any, repo: str) -> str:
     return check_funding_block(card, repo)
 
 
+#: The front-matter tag of a card that :func:`sample_set_card` made.
+SAMPLE_SET_TAG = "card-sample-set-manifest"
+
+
+def sample_set_card(eval_def: Any, repo: str) -> str:
+    """Card for a repo that holds sample-set manifests and no prediction rows yet.
+
+    An upload of prediction rows replaces it with the card of its publisher.
+    """
+    dataset_id, hf_id = eval_def.dataset_id, eval_def.source.hf_id
+    return relicensed_card(f"""---
+tags:
+  - openvoiceos
+  - benchmark
+  - {SAMPLE_SET_TAG}
+pretty_name: OVOS sample sets — {dataset_id}
+---
+
+# OVOS sample sets — `{dataset_id}`
+
+The rows of [`{hf_id}`](https://huggingface.co/datasets/{hf_id}) that every
+fighter on this benchmark is scored over, published as
+`sample_sets/<lang>.json` and pinned to one corpus revision.
+
+Fixing the sample set is what makes two fighters comparable: without it, a
+fighter that ran on a different draw of the corpus would be ranked beside one
+that did not, and the difference in scores would be partly the draw.
+
+No prediction rows are here until a fighter runs on `{dataset_id}`. The rows
+then go to this repository too, under `predictions/<lang>/`.
+""", eval_def, repo)
+
+
+def published_card(repo: str) -> str | None:
+    """The README of a dataset repo on the Hub, or ``None`` when it has none.
+
+    Any other failure raises, so that a caller never replaces a card that it
+    could not read. ``LocalEntryNotFoundError`` is one of those: the Hub did
+    not answer. ``force_download`` keeps an old copy in the cache from
+    standing in for the card.
+    """
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    try:
+        path = hf_hub_download(repo, "README.md", repo_type="dataset", force_download=True)
+    except LocalEntryNotFoundError:
+        raise
+    except EntryNotFoundError:
+        return None
+    return Path(path).read_text(encoding="utf-8")
+
+
 def card_licence(card: str) -> str | None:
     """The ``license:`` value of a card's front matter, if it has one."""
     if not card.startswith("---\n"):
@@ -308,8 +361,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="Only this repo (repeatable)")
     args = parser.parse_args(argv)
 
-    from huggingface_hub import HfApi, hf_hub_download
-    from huggingface_hub.errors import EntryNotFoundError
+    from huggingface_hub import HfApi
 
     from registry.loaders import load_all_datasets
 
@@ -331,11 +383,7 @@ def main(argv: list[str] | None = None) -> int:
             unmatched.append(repo)
             continue
         try:
-            try:
-                old = Path(hf_hub_download(repo, "README.md", repo_type="dataset")
-                           ).read_text(encoding="utf-8")
-            except EntryNotFoundError:
-                old = ""
+            old = published_card(repo) or ""
             new = relicensed_card(old, eval_def, repo)
             note = (f" NO-DERIVATIVES: {_published_rows_note(api, repo)}"
                     if forbids_derivatives(eval_def.license) else "")
