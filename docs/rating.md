@@ -1,5 +1,13 @@
 # Rating
 
+<!-- agent-hint
+covers: the rating maths, the battle pool, the auto-battle seed, the votes, the fraud rules and every parameter
+source: arena/rating.py, arena/elo.py, arena/assembler.py, arena/fraud.py, arena/metrics.py, arena/cli.py
+generated: no
+verify: python3 docs/check_examples.py
+see: methodology.md, architecture.md
+-->
+
 This page gives the rating maths of the arena and the place of every
 parameter in the code. [Methodology](methodology.md) tells why the arena
 uses each method. This page tells what the code does.

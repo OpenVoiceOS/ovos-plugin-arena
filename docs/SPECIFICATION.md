@@ -1,5 +1,13 @@
 # OVOS Plugin Arena, Specification
 
+<!-- agent-hint
+covers: the normative rules of the arena: principles, leagues, contracts, matchmaking R1 to R20, rating and vote flow
+source: arena/assembler.py, arena/rating.py, arena/metrics.py, arena/cli.py, arena/fraud.py, registry/schemas.py, runner/tts_bench.py
+generated: no
+verify: python3 docs/check_examples.py
+see: methodology.md, architecture.md
+-->
+
 **Status:** Active, maintained by TigreGotico
 **Version:** 0.4
 
@@ -54,8 +62,8 @@ The arena is the *rating and voting* venue. It is **not** an execution venue.
 ## 2.1 Leagues (modalities)
 
 Every modality is an independent league with its own benchmarks, battle
-pools and ELO standings: `stt`, `tts`, `wake_word`, and **four intent
-leagues**. Intent engines are separated by what they need before they can
+pools and ELO standings: `stt`, `tts`, `wake_word`, `ww_stream`, `vad`,
+and **four intent leagues**. Intent engines are separated by what they need before they can
 answer at all — a fighter handed the skill's phrasings and expected to answer
 immediately is doing a different job from one that trains on them at boot,
 and both differ from one shipping a model trained elsewhere. Keyword engines
@@ -72,8 +80,7 @@ NOT be ranked against each other:
 
 A fighter's league follows from its stages and MUST match: a fusion belongs
 to its heaviest stage's league, and a fighter built only from keyword engines
-is a keyword fighter. Fusions carry fun portmanteau names (Padapt =
-Padatious × Adapt).
+is a keyword fighter.
 
 An offline fighter MUST declare the `label_set` its artefact was trained on
 — the dataset_ids whose labels it can emit. It is benchmarked only on those
@@ -117,7 +124,9 @@ valid `mycroft.conf` fragment, an `intents` section with an ordered
 ```json
 {
   "competitor_id": "padatious-medium",
-  "modality": "intent",
+  "modality": "intent_online",
+  "training_regime": "online",
+  "langs": [],
   "config": {
     "intents": {
       "pipeline": ["ovos-padatious-pipeline-plugin-medium"],
@@ -148,7 +157,7 @@ dataset id is a different id as far as this list is concerned — it is not
 covered by an entry naming the original id, so the registrant MUST list
 every id the training recordings were published under, including
 republications. `validate_registry` rejects a `trained_on` id that does not
-resolve to a registered dataset for the competitor's own modality.
+resolve to a registered dataset of a league that scores the competitor.
 
 **Datasets** (`registry/datasets/<modality>/<id>.json`): one corpus per
 entry, source (HF id + revision + split or per-lang `file_pattern`),
@@ -173,9 +182,9 @@ paradigm.
 
 Both `CompetitorDef` and `DatasetDef` are **closed schemas** (unknown keys
 MUST be rejected, not silently ignored) and carry a `schema_version` field
-(currently `1`) marking the entry's shape. `ovos-arena validate-registry`
+(value `1`) marking the entry's shape. `ovos-arena validate-registry`
 strictly validates every `registry/**/*.json` file against these schemas
-and exits non-zero on the first failure, a typo'd field name (e.g.
+and exits non-zero when any file fails, after it lists every error. A typo'd field name (e.g.
 `"revison"`) or a value of the wrong type is a registry bug and MUST fail
 CI, not degrade to a runtime warning. Runtime loaders (`list_competitors`,
 `list_datasets`, …) keep their warn-and-skip behavior for resilience
@@ -202,11 +211,9 @@ Minimum columns, all modalities: `competitor_id`, `sample_id`, `dataset_id`,
 `lang`, `plugin_id`, `plugin_version`, `prediction`, `runner_version`,
 `created_at`. Reproducibility columns SHOULD include `dataset_revision`.
 `schema_version` (default 2) marks provenance, 1 identifies a row
-converted from the legacy `STTRow` column layout at load time (§4 A2). New
-rows are always written directly in this shape (`competitor_id` MAY be
-absent when the writer has no registry dependency, e.g. the off-repo STT
-runner, `arena.predictions` re-keys via `plugin_id` and
-`registry.loaders.get_competitor_by_alias`).
+converted from the `STTRow` column layout at load time (§4 A2). A writer
+uses this shape. A row with no `competitor_id` is re-keyed by its
+`plugin_id` through `registry.loaders.get_competitor_by_alias`.
 
 Per modality:
 
@@ -233,8 +240,9 @@ Per modality:
 - **Wake word**: `label`, `prediction` (decision), `latency_ms`.
 - **TTS**: `input_text`, `prediction` (audio ref), `latency_ms`. No
   ground-truth reference (there is no single "correct" waveform for a
-  prompt), so the ELO ladder stays driven by human votes while the benchmark
-  board is ranked on the objective metrics below. Each clip is
+  prompt), so the ELO ladder starts from the benchmark seed, human votes
+  refine it, and the benchmark board is ranked on the objective metrics
+  below. Each clip is
   scored with an objective, reference-free naturalness metric
   (**R14**) whose per-row value and judge provenance live in `extras`:
   `utmos` (1-5, higher better), `utmos_judge`, `utmos_judge_revision`.
@@ -242,22 +250,10 @@ Per modality:
   (**R16**): `intelligibility_wer`, `intelligibility_cer`,
   `intelligibility_judge`, `intelligibility_judge_revision`.
 
-  A TTS row's provenance keys on the **voice checkpoint**, not the engine
-  version. Every TTS row MUST carry `voice_hf` (the HF repo holding the
-  checkpoint that produced the audio) and `voice_revision` (that repo's
-  commit SHA). A row lacking both names no checkpoint, and whether such a row
-  may be ranked beside one that names its own is left to the board policy
-  rather than settled here. Two rows produced from the same checkpoint by different engine versions describe the same voice and MAY be
-  ranked against each other. Two rows from different checkpoints MUST NOT be,
-  even at an identical engine version.
+  A TTS row names the engine version in `plugin_version`. It has no column
+  for the voice checkpoint. The competitor configuration names the voice.
 
-  This is what makes a TTS board survive an engine upgrade. The engine is the
-  code that runs a checkpoint, and raising it does not change which voice a
-  listener hears, so an engine bump does not invalidate a published shard and
-  does not require regenerating the board. A checkpoint change does, because
-  the voice itself is then a different thing wearing the same name.
-
-Performance columns (performance-metrics campaign M1), all optional, all
+Performance columns, all optional, all
 default to null/absent: `elapsed_ms` (wall time of the single inference
 call, `time.perf_counter`-based — distinct from `latency_ms`, which some
 adapters also set from the same measurement), `peak_rss_mb` (process RSS
@@ -271,10 +267,9 @@ hardware fingerprint captured once per process and stamped on every row of
 that run: `host_class` one of `cpu-x86`/`arm64`/`gpu`, `cpu_model`,
 `threads`, `accelerator`, `hostname` — see `runner.perf.hw_fingerprint`).
 Rows are merged across machines into one competitor's `.jsonl` file, so `hw`
-travels on the row itself rather than being assumed constant per file. The
-vast majority of already-published rows predate these columns; loaders
-(`arena.models.PredictionRow`) default them to `None` and MUST NOT require
-them.
+travels on the row itself rather than being assumed constant per file. A row
+can lack these columns. Loaders (`arena.models.PredictionRow`) default them
+to `None` and MUST NOT require them.
 
 ### 3.3 Benchmark scripts
 
@@ -364,22 +359,27 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   `assemble` publishes is what `verify-replay` reproduces.
 - **R13, Vote fraud rules** (`arena/fraud.py`, pure functions of the vote
   log, see `docs/methodology.md` for the full rationale):
-  - one vote per (voter, battle), R1's battle identity dedupe. - a per-voter, per-league, per-UTC-day cap (`DAILY_VOTE_CAP = 50`). - an account-age gate (`NEW_ACCOUNT_MIN_DAYS = 7`) using a creation-date
-    cache fetched once per author and persisted (`voter-age-cache.json`),
-    the replay step itself MUST NOT touch the network. An issue whose
-    author's creation date cannot be fetched MUST NOT be recorded or
-    actioned, so the next run retries it rather than counting it ungated. - a one-sided-voter down-weight (`ONE_SIDED_MIN_VOTES = 20`,
+  - one vote per (voter, battle), on the R1 battle identity.
+  - a per-voter, per-league, per-UTC-day cap (`DAILY_VOTE_CAP = 50`).
+  - an account-age gate (`NEW_ACCOUNT_MIN_DAYS = 7`) that uses a
+    creation-date cache, fetched once per author and persisted
+    (`voter-age-cache.json`). The replay step itself MUST NOT touch the
+    network. An issue whose author's creation date cannot be fetched MUST NOT
+    be recorded or actioned, so the next run retries it and does not count it
+    ungated.
+  - a one-sided-voter down-weight (`ONE_SIDED_MIN_VOTES = 20`,
     `ONE_SIDED_THRESHOLD = 0.95`, weight `ONE_SIDED_WEIGHT = 0.5`), keyed on
     the literal A/B choice (blind, randomized per battle-id hash), not
     competitor identity.
+
   Discards and down-weights MUST be recorded (`vote-audit.json`), never
-  silently dropped — including an issue discarded at ingest, a recorded
-  vote whose competitor has since left the seed roster
-  (`competitor_retired`), and a second record line for an issue number
-  already recorded (`duplicate_record`, one issue is one vote). Every
-  artifact R19 compares MUST come from that one replay, so `assemble` and
-  `tally` both publish the leaderboards and `vote-audit.json` together. Weighting affects only the Bradley-Terry rating (R6-R10
-  above). The legacy sequential ELO column is unaffected.
+  silently dropped. This includes an issue discarded at ingest, a recorded
+  vote whose competitor is not in the seed roster (`competitor_retired`), and
+  a second record line for one issue number (`duplicate_record`, one issue is
+  one vote). Every artifact R19 compares MUST come from that one replay, so
+  `assemble` and `tally` both publish the leaderboards and `vote-audit.json`
+  together. Weighting affects only the Bradley-Terry rating (R6-R10 above),
+  not the sequential ELO column.
 - **R14, Objective TTS scoring.** `runner/tts_bench.py` MUST score every
   synthesised clip with a reference-free naturalness metric (UTMOS) and
   record the per-row score plus judge identity/revision in `extras`
@@ -390,11 +390,8 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   significantly-higher-UTMOS clip as an auto-battle win (§4 R5) under the
   same significance gate (R5a) and per-pair weight cap (R5b) as every other
   league. It also carries a bootstrap confidence interval (R11) like every
-  other benchmark board. This objective board and its ELO seed sit
-  *alongside* human votes,
-  which remain the TTS league's primary ranking signal (§2.1, §3.2), there
-  is still no ground-truth reference to call a synthesis definitively
-  "correct".
+  other benchmark board. Human votes refine the ladder from that seed: there
+  is no ground-truth reference that makes one synthesis "correct".
 
 ## 5. Rating system
 
@@ -407,8 +404,8 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   See `docs/methodology.md` for the full derivation and the "why not
   sequential ELO alone" / "why not TrueSkill" rationale.
 - **R7, Sequential ELO is a secondary display column.** `EloEntry.elo`
-  (initial 1200, K=32, K=16 after 30 battles, 400-point logistic curve) is
-  kept for continuity with earlier boards but is never the ranking key.
+  (initial 1200, K=32, K=16 after 30 battles, 400-point logistic curve) is a
+  display column and is never the ranking key.
 - **R8, Bootstrap confidence intervals.** `EloEntry.ci_lower` /
   `ci_upper` are a seeded bootstrap (§P5: fixed seed ⇒ reproducible) over the
   human vote log only. The auto-vote seed is held fixed in every bootstrap
@@ -436,10 +433,10 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   STT's `wer_mean`. `BenchmarkEntry.tied_with_leader` marks entries whose CI
   overlaps the #1 entry's CI. See `docs/methodology.md` for the full
   rationale.
-- **R14, WER normalization is canonical and versioned.** Before computing
+- **§E, WER normalization is canonical and versioned.** Before computing
   word-level edit distance, both the reference and the hypothesis text pass
   through `arena.metrics.normalize_transcript`
-  (`WER_NORMALIZER_VERSION`, currently `1`): Unicode NFKC normalization,
+  (`WER_NORMALIZER_VERSION = 1`): Unicode NFKC normalization,
   casefolding, punctuation stripping, ASCII digit runs spelled out
   digit-by-digit as English words (`"7"` → `"seven"`, `"123"` → `"one two
   three"`, no magnitude words, no locale grouping), and whitespace
@@ -569,7 +566,7 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   regime implies (§2.1), same as any other engine.
 
   **Vote replay policy.** A vote counts toward the replay only if the battle
-  it references is present in the currently committed pool for its group. A
+  it references is present in the committed pool for its group. A
   battle id is a content hash of `(battle_group, dataset, lang, sample,
   sorted(competitor_a, competitor_b))`, so an id survives a fighter changing
   league — the group it hashed does not change. A vote whose battle is no
@@ -618,13 +615,11 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   command exits non-zero with the exact diff.
   `.github/workflows/replay-proof.yml` runs it on every push to `dev` and
   daily, failing the build on any divergence, strictly: a league with
-  counted votes but no published board is itself a mismatch, not a
-  tolerated gap. Published leaderboard/ELO-seed/battles artifacts are
-  derived data, not a compatibility surface, when a change (e.g. a
-  league split such as R18, a new rating field) makes old committed
-  artifacts no longer reproducible from the current replay path, they are
-  deleted and regenerated (`assemble` + `tally`), never grandfathered in
-  to keep the proof passing.
+  counted votes but no published board is itself a mismatch. Published
+  leaderboard, ELO-seed and battles artifacts are derived data, not a
+  compatibility surface. A committed artifact that the replay path cannot
+  reproduce is deleted and regenerated (`assemble` + `tally`), never kept to
+  make the proof pass.
 - **R20, Vote-less leagues carry no battle/ELO artifacts.** A league in
   `arena.models.VOTELESS_MODALITIES` is scored entirely by its benchmark
   board. `cmd_assemble` MUST skip such a modality's battle-sample and
@@ -649,10 +644,10 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   stimulus-less battle whose `battle_id` hashes `(group, "freeform", lang, A, B)`,
   so it reuses the battle pool, the one-vote-per-(author, pair) dedupe, and the
   ELO replay unchanged.
-- `tally` (CI, hourly) parses open `vote`-labelled issues
-  (`vote|<battle_id>|<choice>` titles), validates against the battles pool,
-  dedupes one vote per (author, battle), replays on top of the seed in
-  issue-number order, commits boards, closes processed issues.
+- `tally` (CI, hourly) reads the `vote`-labelled issues
+  (`vote|<battle_id>|<choice>` titles), records the ones that the vote record
+  does not hold (R12), replays the whole record on top of the seed in
+  issue-number order, commits boards and closes the open issues it recorded.
 
 ## 6. Vote flow (end to end)
 
@@ -688,42 +683,45 @@ seeds and `voter-age-cache.json`.
 
 ## 7. Modalities
 
-Every modality has registry fighters and a reproducible benchmark script. The
-audio modalities share `runner/media_bench.py` (the intent leagues share
-`runner/intent_bench.py`). Each script takes the same flags
-(`--competitors`, `--langs`, `--max-samples`, `--dataset`, `--upload`).
+Every modality has registry fighters and a reproducible benchmark script
+under `benchmarks/`. The audio modalities share `runner/media_bench.py` and
+the intent leagues share `runner/intent_bench.py`. Every script takes
+`--competitors`, `--langs`, `--max-samples` and `--upload`.
+[Benchmarks](benchmarks.md) lists the other flags.
 
-1. **Intent**, `benchmarks/intent_intents_for_eval.py` and
-   `benchmarks/intent_massive_templates.py`: the intent leagues over
-   `OpenVoiceOS/intents-for-eval` (12 langs) and `OpenVoiceOS/massive-templates`
-   (52 langs). Ranked by `generalization_accuracy` with an ELO seed.
+1. **Intent**, `benchmarks/intent_*.py`: the intent leagues over corpora such
+   as `OpenVoiceOS/intents-for-eval` (12 langs) and
+   `OpenVoiceOS/massive-templates` (52 langs). Ranked by
+   `generalization_accuracy` with an ELO seed.
 
    `intents-for-eval` separates train and test at the template level: the
    template-paradigm train split (`train_templates.jsonl`) holds out 20% of
    each intent's phrase templates per language, and the `template` test
-   bucket is built only from expansions of those held-out templates, so a
-   template engine cannot have seen the exact phrase during training. The
+   bucket is built only from expansions of those held-out templates. The
    `template` and `in_distribution` buckets stay excluded from
-   `generalization_accuracy` regardless — matching a held-out template still
-   measures a narrower kind of generalization than the free-form
-   `paraphrase`, `typos`, `asr_noise` and `far_ood` buckets the ranked
-   metric is scored on. Plain `accuracy` and every per-bucket column remain
-   published beside it. `in_distribution` (raw bucket name in the dataset)
-   holds in-domain paraphrase-adjacent utterances with a real expected
-   intent, distinct from the null-intent `far_ood` bucket.
-2. **STT**, `benchmarks/stt_minds14.py` (`runner/stt_bench.py`): transcribes
-   each fighter over MInDS-14. Ranked by WER with an ELO seed. A separate
-   off-repo prediction runner also feeds legacy `ovos-stt-bench-*` rows,
-   re-keyed to competitors via the registry `alias` field.
-3. **Wake word**, `benchmarks/ww_hey_mycroft.py` (`runner/ww_bench.py`):
-   runs each hotword engine frame-by-frame over the held-out ww-bench manifest.
-   Ranked by detection error rate (with false-accept / false-reject) and an
-   ELO seed.
-4. **TTS**, `benchmarks/tts_intents_prompts.py` (`runner/tts_bench.py`):
+   `generalization_accuracy`: a match of a held-out template measures a
+   narrower kind of generalization than the free-form `paraphrase`, `typos`,
+   `asr_noise` and `far_ood` buckets of the ranked metric. Plain `accuracy`
+   and every per-bucket column are published beside it. `in_distribution`
+   (the bucket name in the dataset) holds in-domain paraphrase-adjacent
+   utterances with a real expected intent, distinct from the null-intent
+   `far_ood` bucket.
+2. **STT**, `benchmarks/stt_*.py` (`runner/stt_bench.py`): transcribes each
+   fighter over a speech corpus. Ranked by WER with an ELO seed. The queue
+   daemon (`runner/daemon.py`) is a second source of STT rows.
+3. **Wake word**, `benchmarks/ww_computer.py`, `ww_hey_jarvis.py` and
+   `ww_hey_mycroft.py` (`runner/ww_bench.py`): run each hotword engine frame
+   by frame over labelled clips. Ranked by detection error rate (with
+   false-accept and false-reject rates) and an ELO seed.
+4. **Streaming wake word**, `benchmarks/ww_stream.py`: runs each engine over
+   continuous audio (§4 R17).
+5. **VAD**, `benchmarks/vad_speech.py` (`runner/vad_bench.py`): runs each
+   engine over speech and non-speech clips. Ranked by detection error rate.
+6. **TTS**, `benchmarks/tts_intents_prompts.py` (`runner/tts_bench.py`):
    synthesises a prompt corpus per fighter and stores the clips. Ranked by
    mean UTMOS with an ELO seed (§4 R14), with STT round-trip intelligibility
    WER reported beside it as a secondary metric (§4 R16). Blind A/B listening
    votes refine that seed the same way they refine every other league's.
 
 ---
-[← Operations](operations.md) · [Home](index.md) · [Registry audit →](registry-audit.md)
+[← Operations](operations.md) · [Home](index.md) · [Site tour →](site-tour.md)

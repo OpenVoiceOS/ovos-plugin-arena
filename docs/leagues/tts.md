@@ -1,5 +1,13 @@
 # TTS league (`tts`)
 
+<!-- agent-hint
+covers: how a TTS fighter runs, the pinned judges, intelligibility, the metrics, the seed and the known limits
+source: runner/tts_bench.py, runner/asr_judges.py, runner/rescore_tts.py, arena/metrics.py, arena/rover.py
+generated: no
+verify: python3 docs/check_examples.py
+see: ../methodology.md, ../leagues.md
+-->
+
 The TTS league measures how a fighter speaks a written prompt. A prompt has
 no single correct waveform, so the league has no gold reference. It uses two
 signals:
@@ -48,7 +56,7 @@ schema has no fixed field for them. `audio_secs` is the length of the clip.
 `prediction: null`, `audio_url: null` and `extras.synthesis_error`. It carries
 no UTMOS score. When the language has an ASR judge, the row records
 `intelligibility_wer` and `intelligibility_cer` of 1.0, the worst value.
-A judge that fails on a rendered clip also gives 1.0, with
+An ASR judge that fails on a rendered clip also gives 1.0, with
 `extras.intelligibility_error`. A failed SIGMOS, DNSMOS or NISQA judge only
 leaves its own keys out.
 
@@ -62,15 +70,8 @@ score the clip as usual.
 ## Run it
 
 `benchmarks/tts_intents_prompts.py` runs the league. Its default dataset is
-`intents-for-eval-prompts`:
-
-```
-usage: tts_intents_prompts.py [-h] [--dataset DATASET]
-                              [--competitors COMPETITORS] [--langs LANGS]
-                              [--max-samples MAX_SAMPLES]
-                              [--output-dir OUTPUT_DIR] [--upload]
-                              [--hf-owner HF_OWNER]
-```
+`intents-for-eval-prompts`. It takes `--dataset`, `--competitors`, `--langs`,
+`--max-samples`, `--output-dir`, `--upload` and `--hf-owner`.
 
 The rows go to
 `<output-dir>/<dataset_id>/tts/predictions/<lang>/<competitor_id>.jsonl`, and

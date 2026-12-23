@@ -1,5 +1,13 @@
 # False wake-up league (`ww_stream`)
 
+<!-- agent-hint
+covers: how a fighter streams audio with no wake word, the metrics, the corpus and the known limits
+source: runner/ww_bench.py, arena/metrics.py, arena/ww_listing.py, scripts/publish_ww_stream_bench.py, scripts/build_ww_stream_corpus.py
+generated: no
+verify: python3 docs/check_examples.py
+see: wake_word.md, ../datasets.md
+-->
+
 The `ww_stream` league measures false wake-ups. A wake word fighter streams
 hours of recordings that hold no wake word, as a live microphone feeds it.
 The board counts how often per hour the fighter woke up. A false wake-up
@@ -99,9 +107,10 @@ The corpus also holds negatives for other languages, and a recording of the
 clips of each clip test set. These get no registry entry.
 
 The recordings use none of the TigreGotico negative corpora of the clip
-boards (`not-wake-words-speech-en`, `ESC-50`, `public_domain_sounds_3secs`,
-`FMA_3secs`, `ambient_noises`). The corpus card lists them as sources a
-fighter trained on, and leaves them out.
+boards. The corpus card gives the reasons. `not-wake-words-speech-en` is a
+source that a fighter trained on. `ESC-50`, `public_domain_sounds_3secs` and
+`FMA_3secs` are default pools of the wakeforge trainer. `ambient_noises` has
+no known licence.
 
 ## Building the corpus
 

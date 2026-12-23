@@ -1,5 +1,13 @@
 # Visual site tour
 
+<!-- agent-hint
+covers: a screenshot of each site page and what the page does
+source: frontend-static/src/pages, frontend-static/scripts/capture-site-tour.mjs, docs/img
+generated: no
+verify: python3 docs/check_examples.py
+see: frontend.md
+-->
+
 This page walks through the arena site, page by page, with a screenshot for
 each. Use it to see what a feature does before you read the pages that
 explain it in depth ([`SPECIFICATION.md`](SPECIFICATION.md),
@@ -39,8 +47,7 @@ each member.
 
 ![An open group row on the ladder: the group's min, average and max rating, with one row per member below it](img/leaderboard-group-expanded.png)
 
-Not every league has votes yet. A league and language with no votes at all
-shows an **unranked** ladder instead of a ranking. The page says that the
+A league and language with no votes shows an **unranked** ladder instead of a ranking. The page says that the
 order is not meaningful and counts the fighters that wait for their first
 battles. It shows no standings, because a ranking would imply an order that
 the data does not support yet.
@@ -77,10 +84,10 @@ win rate of the row fighter against the column fighter. Green cells are
 wins for the row fighter and red cells are losses. The diagonal is masked
 out, since a fighter never meets itself.
 
-In **Benchmark** mode (shown here), each dataset where both fighters have a
-score counts as one win, loss or tie. The page adds them up across all
-benchmark datasets of the league and language. **Votes** mode builds the
-same grid from decided battles instead.
+In **Benchmark** mode (shown here), with all datasets selected, each dataset
+where both fighters have a score counts as one win, loss or tie. With one
+dataset selected, a cell shows the difference of the primary metric.
+**Votes** mode builds the grid from votes.
 
 ![Matchups grid for Intent · Trains at boot in en-US, Benchmark mode: a heatmap of win rates with fighters in rank order and a masked diagonal](img/matchups.png)
 
@@ -150,4 +157,4 @@ group-variants toggle.
 ![Standings page at 390px width: a sideways row of league tabs, stacked language and dataset selectors, and the group-variants checkbox](img/leaderboard-mobile.png)
 
 ---
-[← Ensemble rationale](ensemble-rationale.md) · [Home](index.md)
+[← Specification](SPECIFICATION.md) · [Home](index.md)

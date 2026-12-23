@@ -1,50 +1,44 @@
 # Reproduce a leaderboard row
 
-Every number on the arena's leaderboards comes from a plugin run offline
-against a public dataset, published as raw prediction rows on HuggingFace. You
-do not have to trust the board: install the plugin, run the same benchmark
-script against the same dataset with a small sample cap, and check that your
-number falls where the published row's confidence interval says it should.
-Five minutes and a laptop are enough for a CPU fighter. A GPU-free onnx-asr
-STT model takes a couple of minutes more the first time, mostly downloading
-the model.
+<!-- agent-hint
+covers: how to check one published row: install, run a capped benchmark, assemble a local board and compare
+source: benchmarks/intent_snips.py, benchmarks/stt_minds14.py, runner/media_bench.py, arena/cli.py, arena/metrics.py
+generated: no
+verify: python3 docs/check_examples.py
+see: benchmarks.md, predictions.md
+-->
 
-This page walks the two cheapest cases end to end: an intent fighter
-(`padacioso-medium`, template matching, pure CPU) and an STT fighter
-(`onnx-asr-parakeet-tdt-ctc-110m`, a 110M-parameter ONNX model). Every
-command below was actually run to produce the numbers quoted.
+Every number on a benchmark board comes from a plugin run offline against a
+dataset, published as raw prediction rows on Hugging Face. You can check a row:
+install the plugin, run the same benchmark script on a small sample, and
+compare your interval with the published one.
+
+This page does two cases: an intent fighter (`padatious-medium`, on the CPU)
+and an STT fighter (`onnx-asr-parakeet-tdt-ctc-110m`, an ONNX model).
 
 ## 1. Install
 
+From a clone of the repository:
+
 ```bash
-uv venv .venv --python 3.12
-uv pip install --python .venv/bin/python --prerelease=allow -e ".[hf,audio]"
-uv pip install --python .venv/bin/python --prerelease=allow ovos-adapt-parser ovos-stt-plugin-onnx-asr
+uv venv
+source .venv/bin/activate
+uv pip install --prerelease=allow -e ".[hf,audio]"
 ```
 
-`padacioso` (installed transitively with the arena package) registers the
-`ovos-padacioso-pipeline-plugin` entry point used in the `intent_online`
-league, and `ovos-adapt-parser` registers `ovos-adapt-pipeline-plugin` the
-same way for the `intent_keyword` league. `ovos-core` itself only ships the
-converse/fallback/stop pipeline plugins. Either way, there is no separate
-`ovos-*-pipeline-plugin` package to install: the entry point comes with the
-library. The `.[hf,audio]` extra pulls in `onnx-asr`, `soundfile` and
-`huggingface_hub`, needed for the STT case.
+`--prerelease=allow` is necessary because some dependencies are pinned to
+prerelease versions. The `audio` extra holds `ovos-padatious` and
+`ovos-stt-plugin-onnx-asr`, which the two fighters use.
 
 ## 2. Run the intent fighter
 
 ```bash
-python benchmarks/intent_snips.py --competitors padacioso-medium --max-samples 5
+python benchmarks/intent_snips.py --competitors padatious-medium --max-samples 5
 ```
 
-This trains and runs `padacioso-medium` against 5 English SNIPS utterances
-and writes rows to `predictions/snips/intent_template/en-US/padacioso-medium.jsonl`.
-It took under 10 seconds on a 12-thread box. Expected output:
-
-```
-INFO    training padacioso-medium for en-US (stages: ovos-padacioso-pipeline-plugin-medium)
-INFO    padacioso-medium/en-US: wrote 5 rows (0 errored)
-```
+This trains `padatious-medium`, runs it on 5 English SNIPS utterances and
+writes the rows to
+`predictions/snips/intent_template/en-US/padatious-medium.jsonl`.
 
 ## 3. Run the STT fighter
 
@@ -53,20 +47,15 @@ python benchmarks/stt_minds14.py --dataset minds14-en-US \
     --competitors onnx-asr-parakeet-tdt-ctc-110m --max-samples 20
 ```
 
-This downloads the 110M ONNX model once, transcribes 20 MInDS-14 clips, and
-writes rows to `predictions/minds14-en-US/stt/predictions/en-US/onnx-asr-parakeet-tdt-ctc-110m.jsonl`.
-It took about 17 seconds after the model was cached. Expected output:
-
-```
-INFO    loading onnx-asr-parakeet-tdt-ctc-110m for en-US
-INFO    onnx-asr-parakeet-tdt-ctc-110m/en-US: wrote 20 rows (0 errored)
-```
+The first run downloads the model. The run transcribes 20 MInDS-14 clips and
+writes the rows to
+`predictions/minds14-en-US/stt/predictions/en-US/onnx-asr-parakeet-tdt-ctc-110m.jsonl`.
 
 ## 4. Turn the rows into a board
 
-`assemble` needs the directory that directly contains the `<lang>/` shards,
-not the top-level `predictions/<dataset>/` directory a benchmark script logs
-you into. See the caveat at the bottom of this page.
+`assemble` needs the folder that directly holds the `<lang>/` folders. That
+folder is `predictions/<dataset>/<store>` for an intent script and
+`predictions/<dataset>/<modality>/predictions` for an audio script.
 
 ```bash
 python -m arena.cli assemble \
@@ -78,86 +67,62 @@ python -m arena.cli assemble \
     --modality stt --output /tmp/arena-assemble-stt
 ```
 
-Each writes a `benchmark-<modality>-<dataset>-<lang>.json` with one entry per
-competitor, in the same shape as the committed files under
-`frontend-static/public/data/`. Read the `metrics` block for the competitor
-you ran. For the intent case, read `metrics.accuracy`. On `snips`, which has
-one `test` bucket, it equals the ranked `generalization_accuracy`. For STT,
-read `metrics.wer_mean`. Read also `primary_metric_ci_lower` and
-`primary_metric_ci_upper`, the confidence interval computed from your sample
-count.
+A local folder with no rows makes `assemble` log `nothing to assemble` and
+exit with code 1.
 
-## 5. Compare against the published row
+Each command writes `benchmark-<modality>-<dataset>-<lang>.json`, in the shape
+of the committed files under `frontend-static/public/data/`. Your entry has
+fewer than 30 rows, so it is unranked with the reason `too_few_samples`. Its
+`metrics` block holds the values all the same. For the intent case, read
+`metrics.accuracy`. For STT, read `metrics.wer_mean`. Read also
+`primary_metric_ci_lower` and `primary_metric_ci_upper`, the confidence
+interval of the primary metric.
 
-Open the matching file under `frontend-static/public/data/` and find the same
-`competitor_id`:
+## 5. Compare with the published row
+
+Print the published entry with the same `competitor_id`:
 
 ```bash
-python3 -c "
-import json
-d = json.load(open('frontend-static/public/data/benchmark-intent_online-snips-en-US.json'))
-row = next(e for e in d['entries'] if e['competitor_id'] == 'padacioso-medium')
-print(row['metrics']['accuracy'], row['samples'])
-"
+jq '.entries[] | select(.competitor_id == "padatious-medium")
+    | {samples, metrics, primary_metric_ci_lower, primary_metric_ci_upper}' \
+    frontend-static/public/data/benchmark-intent_online-snips-en-US.json
 ```
 
-The numbers below are an example at one revision of the published data.
-The command above prints the live value. At that revision, the published
-`padacioso-medium` row on `snips`/`en-US` scored 0.0164
-accuracy over 1400 samples (95% CI 0.0107–0.0236). A 5-sample local run
-scored 0/5 = 0.0, well inside that interval. At a 1.6% true positive rate,
-0 hits in 5 draws is the expected outcome most of the time, not a
-contradiction. The published `onnx-asr-parakeet-tdt-ctc-110m` row on
-`minds14-en-US` scored 0.3451 mean WER over 563 samples. A 20-sample local
-run scored 0.2355, inside the local run's own CI (0.121–0.407) and
-consistent with the published value given the sample size.
-
-To go one step further and check the *exact* published prediction rows
-(not just the aggregate metric), fetch the one file for your competitor from
-the dataset's HuggingFace `predictions_hf` repo (see `dataset_info` in the
-board JSON) and diff row counts:
-
 ```bash
-python3 -c "
+jq '.entries[] | select(.competitor_id == "onnx-asr-parakeet-tdt-ctc-110m")
+    | {samples, metrics, primary_metric_ci_lower, primary_metric_ci_upper}' \
+    frontend-static/public/data/benchmark-stt-minds14-en-US-en-US.json
+```
+
+A small run has a wide interval. The two results agree when the intervals
+overlap. A small run is not an independent measurement of the true score.
+
+To compare the prediction rows themselves, download the file of your fighter.
+The `predictions_revisions` field of the board file pins the commit that the
+published numbers come from:
+
+```python
 from huggingface_hub import hf_hub_download
-p = hf_hub_download(
-    repo_id='OpenVoiceOS/ovos-intent-template-bench-snips', repo_type='dataset',
-    revision='<predictions_revisions value from the board JSON>',
-    filename='predictions/en-US/padacioso-medium.jsonl')
-print(p)
-"
+
+path = hf_hub_download(
+    repo_id="OpenVoiceOS/ovos-intent-template-bench-snips",
+    repo_type="dataset",
+    revision="<the predictions_revisions value of this repo>",
+    filename="predictions/en-US/padatious-medium.jsonl",
+)
+print(path)
 ```
 
-This is a read of one file, not a full dataset snapshot download. The
-`predictions_revisions` field in the board JSON pins the exact commit the
-published numbers were computed from, so the file you fetch is the file the
-board was built from, not whatever happens to be on `main` today.
+This downloads one file, not the whole dataset repo.
 
 ## Caveats
 
-- **Sampling cap.** `--max-samples` trades statistical power for speed. A
-  5- or 20-sample run's confidence interval is wide. Treat agreement as
-  "consistent with the published row," not as an independent re-measurement
-  of the true score. Widen the cap if you want a tighter interval.
-- **Nondeterministic plugins.** Fighters with any learned component (fuzzy
-  matchers, ONNX beam search with more than one worker) can return slightly
-  different rows between runs. The two fighters used here are deterministic
-  (template regex match, greedy ONNX decode), but not every fighter in the
-  registry is.
-- **Model downloads.** The first STT run for a given model downloads and
-  caches it (over a gigabyte for `onnx-asr-parakeet-tdt-ctc-110m`). Later runs
-  reuse the cache. Budget for that on a slow connection.
-- **`assemble --predictions` path depth.** Every benchmark script writes to
-  `predictions/<dataset>/<modality>/<lang>/<competitor>.jsonl`, but `assemble`
-  expects to be pointed at the directory that directly contains the `<lang>/`
-  subdirectories. For the STT adapter that directory is one level deeper
-  still (`predictions/<dataset>/<modality>/predictions/<lang>/...`) than for
-  the intent engine. Passing `assemble` the dataset-level directory the
-  benchmark script's log line implies (as `docs/local-testing.md` step 5
-  shows for a flat single-dataset case) silently assembles nothing for either
-  layout used here. It gives no error, only `nothing to assemble for modality ...`.
-  Use the paths in the commands above, or list the actual directory tree
-  under `predictions/` before assembling.
+- **Sample cap.** `--max-samples` trades statistical power for speed. A larger
+  cap gives a narrower interval.
+- **Nondeterminism.** A fighter with a learned or a random part can write
+  different rows in two runs.
+- **Model download.** The first run of an STT fighter downloads and caches its
+  model. Later runs use the cache.
 
 ---
 [← Datasets](datasets.md) · [Home](index.md) · [Benchmarks →](benchmarks.md)

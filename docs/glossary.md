@@ -1,12 +1,21 @@
 # Glossary
 
+<!-- agent-hint
+covers: the terms of the arena and the file or field that defines each one
+source: arena/assembler.py, arena/models.py, arena/badges.py, arena/fraud.py, registry/schemas.py
+generated: no
+verify: python3 docs/check_examples.py
+see: rating.md, faq.md
+-->
+
 The terms of the arena, in alphabetical order. Each entry names the file or
 field that defines the term.
 
 **auto-battle** (auto vote). A battle that the benchmark rows decide, with no
 voter. `arena.assembler.seed_elo` makes one for each sample where the
-primary metric picks a winner. It carries a quarter of the weight of a
-human vote, and the total weight of one fighter pair is capped. See
+benchmark metric picks a winner and the fighter pair passes the significance
+test. It carries a quarter of the weight of a human vote, and the total weight
+of one fighter pair is capped. See
 [Rating](rating.md#auto-battles-and-the-seed).
 
 **badge.** An SVG file at `data/badges/<group>/<competitor_id>.svg` that shows the
@@ -173,4 +182,4 @@ rows, so a fighter is scored and battles only on the sets of its own
 phrase.
 
 ---
-[← FAQ](faq.md) · [Home](index.md)
+[← FAQ](faq.md) · [Home](index.md) · [Datasets →](datasets.md)

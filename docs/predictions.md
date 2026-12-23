@@ -1,5 +1,13 @@
 # Prediction datasets
 
+<!-- agent-hint
+covers: the prediction repos, their files, the row fields, revisions, filters and how to read rows
+source: arena/models.py, arena/predictions.py, arena/metrics.py, registry/loaders.py, runner/dataset_cards.py
+generated: no
+verify: python3 docs/check_examples.py
+see: benchmarks.md, rating.md
+-->
+
 Every number on a benchmark board comes from prediction rows. A prediction row
 is one answer of one fighter to one sample. The arena keeps the rows in public
 Hugging Face dataset repos, never in this repository. Anybody can download
@@ -107,7 +115,7 @@ not define into `extras`.
 | `hw` | object | The machine: `host_class`, `cpu_model`, `threads`, `accelerator`, `hostname`. |
 | `extras` | object | League fields that the model does not define. |
 
-Old rows can lack the newer fields. Every field except `competitor_id`,
+A row can lack some of these fields. Every field except `competitor_id`,
 `sample_id`, `dataset_id`, `lang` and `plugin_id` has a default.
 
 ### Fields per league
@@ -127,8 +135,8 @@ Old rows can lack the newer fields. Every field except `competitor_id`,
 
 ### Sample ids
 
-A sample id must be the same for every fighter. The runners derive it from the
-source, never from the fighter:
+A sample id must be the same for every fighter. The benchmark runners derive
+it from the source, never from the fighter:
 
 - Intent and TTS: `<lang>/<index>`, with the index as five digits, for example
   `en-US/00042`. The index is the position of the row in the source.
@@ -137,9 +145,12 @@ source, never from the fighter:
 - Parquet audio corpora: the id column when the dataset names one, else the
   file name of the audio, else `sample_<index>` with six digits.
 
+The queue daemon uses another form, `<index>_<name>`, so its ids do not match
+the ids of the benchmark runners ([Runner](runner.md#the-queue-daemon)).
+
 ### Legacy STT rows
 
-Some `ovos-stt-bench-*` repos hold rows in an older column layout with
+Some `ovos-stt-bench-*` repos hold rows in the `STTRow` column layout, with
 `dataset_entry_id` and `plugin_name`. The loader converts each one
 (`arena.legacy_schema.STTRow`). It maps `plugin_name` to a fighter through the
 registry `alias` list. When no fighter matches, the file name gives the
@@ -182,8 +193,8 @@ leagues share one battle group.
 
 **Fetch.** It downloads only `predictions/**/*.jsonl` of each repo at the
 resolved commit. A repo that does not exist yet holds no data, and the run
-goes on. A gated repo, a private repo or a pinned revision that no longer
-exists stops that source with an error. A transient failure, such as a rate
+goes on. A gated repo, a private repo or a pinned revision that does not
+exist stops that source with an error. A transient failure, such as a rate
 limit, gets two retries, after 5 and 15 seconds.
 
 **Language.** For a dataset with one language, it loads

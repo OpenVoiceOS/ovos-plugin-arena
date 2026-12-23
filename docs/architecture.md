@@ -1,5 +1,13 @@
 # Architecture
 
+<!-- agent-hint
+covers: the data flow from the registry to the site, the vote path and every workflow
+source: .github/workflows, arena/cli.py, arena/predictions.py, arena/assembler.py, runner/autorun.py
+generated: no
+verify: python3 docs/check_examples.py
+see: rating.md, operations.md
+-->
+
 The arena has no server and no database. Git holds the registry and the
 published boards. Hugging Face holds the prediction rows. GitHub issues hold
 the votes. GitHub Actions turns them into JSON files, and GitHub Pages
@@ -129,7 +137,7 @@ It then works one language at a time:
 When a league has no rows at all, the leg ends without a change.
 
 The `commit` job then joins the legs. It runs `prune-data`, which deletes
-board, pool, seed and ladder files that the registry no longer produces. It
+board, pool, seed and ladder files that the registry does not produce. It
 runs `tally` once more, so the ladders come from the merged seeds. The step
 passes no `--repo`, but `--repo` defaults to `$GITHUB_REPOSITORY`, so `tally`
 still calls `gh issue list`. The step sets no `GH_TOKEN`, the call fails,
@@ -200,7 +208,6 @@ touch only `frontend-static/public/data/`.
   depend on the order of the votes. `replay-proof.yml` checks the ladders
   on each data change.
 - **Anybody can repeat a row.** The runner is the code in this repository.
-  A benchmark notebook pins one commit of it.
   [Reproduce a row](reproduce-a-row.md) gives the steps.
 
 ---

@@ -1,296 +1,211 @@
 # Operations runbook, the vote loop
 
-This is the maintainer's guide to the running arena: how a vote gets from
-the live site into a leaderboard, when each scheduled job fires, how to
-confirm a vote actually landed, how to audit what the fraud rules rejected,
-and how to replay the whole arena from the public log when something looks
-wrong.
+<!-- agent-hint
+covers: the vote loop, the scheduled workflows, discard audits, replay, alarms, sample-set manifests, pin audit, your own fork
+source: .github/workflows, .github/actions/notify-failure, arena/cli.py, arena/fraud.py, registry/audit.py
+generated: no
+verify: python3 docs/check_examples.py
+see: rating.md, methodology.md, faq.md
+-->
 
-See [`methodology.md`](methodology.md) for *why* the rules exist and
-[`SPECIFICATION.md`](SPECIFICATION.md) for the full spec. This page is about
-*operating* the loop day to day.
+This is the maintainer's guide to a running arena: how a vote goes from the
+site into a leaderboard, when each scheduled job runs, how to confirm that a
+vote counted, how to audit the discarded votes, and how to replay the arena
+from the public record.
+
+[Methodology](methodology.md) tells why the rules exist and
+[Specification](SPECIFICATION.md) states them.
 
 ## The loop, end to end
 
-1. **Casting a vote.** A voter opens the deployed Pages site, picks a blind
-   battle, and clicks A / B / Tie / Both wrong. The UI opens a pre-filled
-   GitHub issue using the `Arena Vote` template
-   (`.github/ISSUE_TEMPLATE/vote.yml`): it carries the `vote` label and a
-   title of the exact form `vote|<battle_id>|<a|b|tie|both_wrong>`. The
-   voter submits the issue as-is, the title is machine-parsed and must not
-   be edited. An optional comment field lets them note anything about the
-   battle. It is never parsed.
-2. **Hourly tally.** `.github/workflows/tally.yml` runs at :17 past every
-   hour (`cron: '17 * * * *'`, plus manual `workflow_dispatch`). It lists
-   every `vote`-labelled issue, open and closed, and appends each issue that
-   is not yet in the vote record (`votes.jsonl`) to it. It then replays the
-   whole record on top of the ELO seed: it deduplicates to one vote per
-   author per battle in issue-number order, and applies the anti-fraud rules
-   (`methodology.md` → "Vote fraud / dedup resistance"). It writes
-   `leaderboard-<modality>-<lang>.json`, `vote-audit.json` and
-   `patch-notes.json` under `frontend-static/public/data/`. It then commits
-   and pushes straight to `dev` (`[skip ci]`) and closes each processed
-   issue with a comment (counted, discarded, or duplicate) plus a
-   `processed` label.
-3. **Daily assemble.** `.github/workflows/assemble.yml` runs once a day at
-   03:00 UTC (`cron: '0 3 * * *'`). It pulls the latest published benchmark
-   predictions from HuggingFace, rebuilds the blind battle pools and the
-   benchmark-derived ELO seed, and commits the refreshed
-   `battles-*.json` / `benchmark-*.json` / `elo-seed-*.json` artifacts.
-   Battle ids are content hashes of `(modality, dataset, lang, sample,
-   competitor pair)`, so re-running assemble never invalidates an open
-   vote, a vote issue from last week still resolves to the same battle
-   today.
-4. **Pages deploy.** `.github/workflows/pages.yml` is triggered by
-   `workflow_run` once `assemble` or `tally` finishes (not on a schedule of
-   its own). It builds the Astro site over whatever is committed
-   under `frontend-static/public/data/` and publishes it to GitHub Pages.
-5. **Rating moves.** The commit tally pushes to `dev` is the rating change, there is no separate "publish" step. Once the Pages deploy after that
-   commit finishes, the live site reflects the new standings.
+1. **Casting a vote.** A voter opens the site, picks a blind battle and
+   selects A, B, Tie or Both wrong. The page opens a pre-filled GitHub issue
+   from the issue form `.github/ISSUE_TEMPLATE/vote.yml`. The form adds the
+   `vote` label. The title is exactly `vote|<battle_id>|<a|b|tie|both_wrong>`.
+   The voter submits it without a change to the title. An optional comment
+   field takes notes about the battle. No code reads it.
+2. **Hourly tally.** `.github/workflows/tally.yml` runs at minute 17 of every
+   hour, and on a manual dispatch. It lists every issue with the `vote` label,
+   open and closed, and appends each one that the vote record (`votes.jsonl`)
+   does not hold. It then replays the whole record on top of the rating seed.
+   The replay keeps one vote per author and battle, in issue-number order, and
+   applies the [fraud rules](methodology.md#vote-fraud-and-dedup-resistance).
+   It writes `leaderboard-<group>-<lang>.json`, `vote-audit.json` and
+   `patch-notes.json` under `frontend-static/public/data/`, and then
+   `index.json`. It commits and pushes to `dev` (`[skip ci]`). It comments on
+   each open recorded issue, adds the `processed` label and closes it.
+3. **Daily assemble.** `.github/workflows/assemble.yml` runs at 03:00 UTC, and
+   on a manual dispatch with an optional `max_battles` (200 by default). One
+   job per modality reads the published predictions and builds the battle
+   pools, the benchmark boards and the rating seeds. A final job removes files
+   that the registry does not produce, replays the vote record over the new
+   seeds, exports the fighter list, the index and the evidence file, and makes
+   one commit. A battle id is a hash of the battle group, dataset, language,
+   sample and fighter pair, so a new assemble run does not break an open vote.
+4. **Pages deploy.** `.github/workflows/pages.yml` starts when an assemble or
+   tally run ends. It builds the site from the committed data and publishes it
+   to GitHub Pages.
 
-## Verifying a vote landed
+## Verifying a vote
 
-Work backwards from whichever of these you can see:
+Use what you can see:
 
-- **The issue itself.** A processed vote issue is *closed* and carries the
-  `processed` label, with a bot comment saying either the vote counted,
-  was discarded (with the specific reason), or was a duplicate of an
-  earlier vote on the same battle. An issue still *open* with only the
-  `vote` label has not been picked up by a tally run yet, wait for the
-  next `:17` run, or check whether `tally.yml`'s last run actually
-  succeeded (Actions tab).
-- **The tally commit.** `git log --oneline -- frontend-static/public/data/`
-  on `dev` shows one `chore(data): update leaderboards from vote tally`
-  commit per run that had at least one counted vote. A run with zero
-  counted votes intentionally makes **no commit** (the workflow's
-  empty-diff guard skips it), that is expected behavior, not a failure.
-- **The leaderboard's vote count.** Open
-  `leaderboard-<modality>-<lang>.json` for the battle's league and check
-  `human_vote_count`, it should have gone up by exactly the number of
-  *counted* votes since the last commit (discarded and down-weighted votes
-  still move other counters but are called out separately in the audit
-  file, see below).
-- **`patch-notes.json`.** Written alongside the leaderboard on every run
-  with counted votes. It diffs the board against what was on disk before
-  the run, so it's the fastest way to see *what changed* without diffing
-  full leaderboard JSON by hand.
+- **The issue.** A processed vote issue is closed and has the `processed`
+  label. The comment says that the vote counted, that it did not count (with
+  the reason), that the title is not valid, or that it is a duplicate of an
+  earlier vote on the same battle. An open issue with only the `vote` label
+  waits for the next tally run.
+- **The commit.** `git log --oneline -- frontend-static/public/data/` on `dev`
+  shows one `chore(data): update leaderboards from vote tally` commit for each
+  tally run that changed a data file. A run that changes nothing makes no
+  commit.
+- **The vote count.** Open `leaderboard-<group>-<lang>.json` for the battle
+  and read `human_vote_count`.
+- **Patch notes.** `patch-notes.json` compares each board with the board that
+  was on disk before the run.
 
 ## Auditing discards
 
-Every tally run overwrites `vote-audit.json` with the complete, current
-picture. It is not an append-only log. Each run regenerates it from a
-replay of the whole vote record (`votes.jsonl`), which holds every vote
-issue that a run has recorded:
+Every run that replays the record writes `vote-audit.json` again. It is not an
+append-only log. It holds:
 
-- `discarded`: every vote whose weight is zero, with the exact
-  `discarded_reason` (`daily_vote_cap_exceeded` or `account_too_new`).
-  A discarded vote's issue is still closed and commented, the voter is
-  told why, but the vote is not deleted from GitHub, only excluded from
-  the rating.
-- `downweighted`: every vote whose weight was reduced but not zeroed (the
-  one-sided-voter rule, weight `0.5`), these *do* count, just less.
-- `counted`: the total number of votes that moved the rating at whatever
-  weight they carry.
+- `counted`: the number of votes that moved a rating.
+- `discarded`: every record with no weight, as `issue_number`, `author`,
+  `battle_id` and `reason`. The reasons are `daily_vote_cap_exceeded`,
+  `account_too_new`, `battle_not_in_pool`, `competitor_retired` and
+  `duplicate_record`.
+- `downweighted`: every vote with a reduced weight (the one-sided voter rule,
+  weight 0.5). These votes count.
 
-Nothing is ever deleted: a discarded vote's issue stays in the repository
-forever, closed and labelled, and its outcome is fully derivable by
-re-reading the issue history, that is what makes the vote log auditable.
+The issue of a discarded vote stays in the repository, closed and labelled.
 
-## Replaying the arena from public logs
+## Replaying the arena from public data
 
-Anyone can reproduce the current standings from nothing but the public
-repository. Push access is not required:
+Anybody can reproduce the standings from the public repository. Push access is
+not necessary:
 
 ```bash
-pip install ".[hf]"
-python -m arena.cli assemble --predictions <HF predictions repo id(s)>
-python -m arena.cli tally --data-dir frontend-static/public/data \
-                           --output frontend-static/public/data \
-                           --repo <owner>/<repo>
+uv pip install -e ".[hf]"
+python -m arena.cli assemble --predictions <HF prediction repo ids>
+python -m arena.cli tally --repo <owner>/<repo>
 ```
 
-Running `tally` without `--repo` (or with an empty one) records nothing
-and replays the committed vote record as it stands, useful for a dry run
-that rebuilds every board from data already on disk. `--keep-issues-open`
-fetches and records as usual but writes nothing back to GitHub, which is
-the read-only way to refresh the record against the live repository. The
-voter is still owed an answer, and the next run without the flag gives
-it: every run comments on and closes every recorded issue that is still
-open, not only the ones it recorded itself, so a dry run or a run that
-died mid-way leaves nothing hanging.
+`--repo` is by default the value of `GITHUB_REPOSITORY`. With an empty value,
+`tally` records nothing and replays the committed record. With
+`--keep-issues-open`, it records as usual and writes nothing back to GitHub.
+The next run without that flag comments on and closes every recorded issue
+that is still open.
 
-The account-age cache (`voter-age-cache.json`, committed alongside the
-leaderboards) is fetched from the GitHub API once per author the first
-time they're seen and never re-fetched afterwards, this is what keeps
-replay itself fully offline and deterministic: the same committed data
-directory, tallied twice, produces byte-identical leaderboards (aside from
-each run's own `generated_at` timestamp).
+`tally` asks the GitHub API for the account age of an author one time, and
+keeps it in `voter-age-cache.json`. The replay reads only committed files, so
+the same data directory gives the same leaderboards.
 
 ## Replay proof
 
-`verify-replay` (`.github/workflows/replay-proof.yml`, on every push to
-`dev` and daily) is the automated version of the manual replay above: it
-re-runs `replay_boards`, the exact same pure path `tally` and `assemble`
-build their boards with, over the committed `votes.jsonl`, then diffs the
-freshly-replayed
-standings against the committed `leaderboard-<league>-<lang>.json` and
-`vote-audit.json` files field-by-field (ratings, ranks, vote counts, `generated_at` is ignored). Exit 0 means every published board is exactly
-reproducible from the public vote log. Any other exit code means the
-published data has drifted from what the log actually supports, and the
-CI job fails loudly with a JSON diff of exactly which fields moved.
+`.github/workflows/replay-proof.yml` runs `verify-replay` after each assemble
+and tally run, on a push to `dev`, and daily. The command replays
+`votes.jsonl` through the function that `tally` and `assemble` use, and
+compares the result with every `leaderboard-<group>-<lang>.json` and with
+`vote-audit.json`. It ignores `generated_at`. It reads no network. Exit code 0
+means that every published board follows from the record.
 
 ```bash
 python -m arena.cli verify-replay --data-dir frontend-static/public/data
-# or against a snapshot of the record kept elsewhere:
+# against a copy of the record:
 python -m arena.cli verify-replay --data-dir frontend-static/public/data \
-                                   --votes-file vote-record-snapshot.jsonl
+    --votes-file vote-record-snapshot.jsonl
 ```
 
-Nothing here touches the network: the vote record, the seeds and the
-account-age cache are all committed. `assemble` and `tally` both publish
-the boards *and* `vote-audit.json` from that one replay, so a roster
-change that flips a recorded vote between counted and discarded can never
-leave the two disagreeing.
-
-A record line that does not parse stops both commands with the file and
-line number named and a non-zero exit. Public evidence that cannot be
-read is never skipped past: fix the line (its content is in the run that
-wrote it) and re-run.
-
-The check is strict: every committed `leaderboard-*.json` (and
-`vote-audit.json`) MUST be exactly what replaying the current vote log
-against the current battles pools produces, including a league that has
-no published board at all, a league with counted votes and no
-`leaderboard-<league>-<lang>.json` is a mismatch, not a tolerated gap.
-Published artifacts are derived data: if a code change (e.g. a league
-split, a new rating field) makes the committed boards no longer
-reproducible, the fix is to delete the stale artifacts and regenerate
-them with `assemble` + `tally`, not to grandfather the old shape into the
-proof.
+A line of the record that does not parse stops `tally` and `verify-replay`
+with the file and the line number. A board with counted votes and no published
+file is a mismatch. The published files are derived data. When a code change
+makes them differ from a replay, delete them and build them again with
+`assemble` and `tally`.
 
 ## Alarms
 
-Five workflows write or verify the committed data:
-`.github/workflows/assemble.yml`, `tally.yml`, `replay-proof.yml`,
-`pages.yml` and `publish-sample-sets.yml`. Each opens a tracking issue the
-first time a run fails, and closes it again on the next run that succeeds
-(`.github/actions/notify-failure`, a composite action every one of them
-calls). The issue carries the `ci-failure` label and a title of the form
-`CI: <workflow name> failing`, so exactly one open issue ever tracks a
-given workflow's red streak, whether it lasts one run or two days. Seeing
-one of these titles open means: check the linked run's log, fix whatever
-broke, and either re-run the workflow or wait for its next schedule — the
-issue closes itself once a run of that same workflow goes green again.
+Five workflows write or check the committed data: `assemble.yml`,
+`tally.yml`, `replay-proof.yml`, `pages.yml` and `publish-sample-sets.yml`.
+Each one opens an issue with the `ci-failure` label and the title
+`CI: <workflow name> failing` when a run fails, through
+`.github/actions/notify-failure`. The next good run of the same workflow
+closes it. Read the log of the linked run and fix the cause.
 
-Two more alarms catch a run that stays green while the data it produces
-goes quietly wrong, rather than failing outright:
+A run can also stay green while its data is wrong. These warnings show that:
 
-- **`replay-proof.yml` emits `::warning::` when the replay counted zero
-  human votes** across every board. `verify-replay` always reproduces the
-  published boards from a seed with zero human votes on it (there is
-  nothing to disagree with), so a pass under these conditions proves only
-  that the deterministic replay logic works, not that a real vote actually
-  reaches a leaderboard. Treat this warning as a sign to check
-  `tally.yml`'s recent runs and `vote-audit.json`'s `counted` count
-  directly, the replay proof alone cannot tell the two states apart.
-- **`assemble.yml` emits one `::warning::` per board named in
-  `assemble-summary.json`'s `boards_without_ranked_fighters`**, plus one
-  for `rows_dropped_off_revision` when it is non-zero. A board has no
-  ranked fighter when every fighter scored zero samples, or, on a wake-word
-  or VAD board, when every fighter's rows hold one class only (reason
-  `one_class`; `boards_without_negatives` names the same board). A dataset revision
-  mismatch means rows were swept against a corpus version other than the
-  one the registry pins. Both are legitimate, temporary states
-  while a re-sweep against the right revision is in flight, so the run
-  still publishes the board rather than withholding it; the warning exists
-  so a re-sweep that never actually happens does not go unnoticed for
-  weeks.
-- **`assemble.yml` emits one `::warning::` per board named in
-  `assemble-summary.json`'s `boards_without_negatives`**. This applies to
-  wake-word boards only: a board whose rows are all labelled positive
-  carries no negative (silence/other-speech) clips at all, so
-  `false_accept_rate`/`fa_per_hour` cannot be computed for any fighter on
-  it. The board still publishes with whatever it can measure (error rate,
-  false rejects); the warning flags that a negatives corpus still needs to
-  be swept and pooled onto that board via the dataset's own
-  `negatives_dataset_ids` (see `runner/audio_io.py`'s pooling of negative
-  clips into a fighter's own prediction stream).
-- **`assemble.yml` emits one `::warning::` per board named in
-  `assemble-summary.json`'s `boards_unmanaged_on_error`**. A dataset with a
-  `sample_policy` whose manifest simply hasn't been published yet never
-  reaches this list — that is the ordinary, silent-to-WARNING-only
-  "unmanaged" state `arena.cli._load_sample_set` returns `None` for. This
-  alarm fires only when the fetch or parse itself failed (an import error,
-  a network transport error, a malformed manifest) — the board still
-  publishes unfiltered, but the failure needs fixing, not a manifest
-  republish.
+- `replay-proof.yml` warns when the replay counts zero human votes. The proof
+  then shows only that the seeds replay, not that a vote reaches a
+  leaderboard. Check the recent `tally.yml` runs and `counted` in
+  `vote-audit.json`.
+- `assemble.yml` warns for each board in `boards_without_ranked_fighters` of
+  `assemble-summary.json`. Read the `unranked_reason` of its entries.
+- It warns for each board in `boards_without_negatives`. This is a wake word
+  board with no negative clips, so it cannot measure false accepts. Point the
+  dataset at negative pools with `negatives_dataset_ids`, and run the fighters
+  again.
+- It warns for each board in `boards_unmanaged_on_error`. The fetch or the
+  parse of the sample-set manifest failed, so the board was scored without it.
+  A manifest that was never published does not raise this alarm.
+- It warns when `rows_dropped_off_revision` is not zero. Those rows were made
+  against another revision than the registry pins.
 
 ## Sample-set manifests
 
-A dataset's registry `sample_policy` fixes how many rows (and which ones,
-deterministically) a sweep draws, but the sweep itself never records which
-rows those were. `.github/workflows/publish-sample-sets.yml` runs weekly
-(and on demand via `workflow_dispatch`, with an optional dataset id glob)
-and publishes a `sample_sets/<ll_RR>.json` manifest — the exact set of
-sample ids a policy-capped dataset selects — to every `role: eval` dataset
-that declares a `sample_policy` and doesn't already have a manifest for
-the current policy (`runner/publish_sample_set.py --skip-existing`).
+The `sample_policy` of a dataset selects a fixed set of rows.
+`.github/workflows/publish-sample-sets.yml` runs each Sunday, and on a manual
+dispatch with an optional dataset id pattern. It runs
+`python -m runner.publish_sample_set --upload --skip-existing`, which
+publishes `sample_sets/<ll_RR>.json` to the prediction repo of each
+`role: eval` dataset with a policy. The job needs the `HF_TOKEN` secret.
 
-`arena assemble` downloads this manifest alongside a dataset's predictions
-and filters every fighter's rows to it before scoring a board. A board
-whose dataset has no published manifest yet — either because the workflow
-hasn't run since the dataset gained a `sample_policy`, or because
-publication for that one dataset failed or timed out — falls back to
-scoring every row a fighter submitted, unfiltered, and reports
-`sample_set: "unmanaged"` with `coverage: null` on that board. This is a
-degrade path, not a build failure: the board is still comparable across
-fighters that were swept from the same unrestricted pool, it just cannot
-guarantee every fighter was scored over the identical sample subset. Seeing
-`"unmanaged"` on a board that has a `sample_policy` in the registry means
-the manifest hasn't landed yet — check the latest
-`publish-sample-sets.yml` run for that dataset's id in the step summary.
+`assemble` downloads the manifest and filters every fighter's rows to it
+before it scores a board. A dataset with a policy and no manifest gets a board
+over all rows, with `sample_set: "unmanaged"` and no coverage value. Check the
+latest run of the workflow for that dataset.
+
+## Pinned revision audit
+
+This command compares the pinned 40-character Hugging Face commits of the
+registry with the refs of the remote repositories:
+
+```bash
+python -m arena.cli audit-registry --registry registry
+```
+
+It needs the `hf` extra. It prints each tag and branch head that names another
+commit than the pin. It changes no file. Branch and tag pins are not checked.
+A person decides whether to move a pin.
+
+## Run your own arena
+
+1. Fork the repository. Enable Actions. Set Settings, Pages, Source to
+   "GitHub Actions". The deploy job runs only for a public repository.
+2. Point each dataset file in `registry/datasets/` at your prediction repo
+   with its `predictions_hf` field. Pass `--hf-owner` to a benchmark script to
+   upload to your own account. Set the repository variables `ASTRO_SITE` and
+   `ASTRO_BASE` to your Pages URL.
+3. Add your fighters and datasets as JSON files in `registry/`, add a
+   benchmark script in `benchmarks/`, and publish the predictions.
+4. Run the "Assemble battles" workflow.
 
 ## Troubleshooting
 
-- **A vote issue closes immediately with "does not match the vote title
-  format".** The issue title was edited, or the voting UI's pre-fill
-  broke, the title must be exactly `vote|<battle_id>|<a|b|tie|both_wrong>`
-  with no extra characters. Check the deployed site's issue-template
-  pre-fill logic and the `battle_id` values it's reading from the current
-  `battles-*.json` pool. A stale cached page pointing at a battle id from
-  a much older `assemble` run will also trigger this if the id no longer
-  parses (it should still parse, only unrecognized battle ids get a
-  separate "not in the current battles pool" message, so title-format
-  drift specifically points at the pre-fill, not the data).
-- **A vote issue closes with "Battle `<id>` is not in the current battles
-  pool".** The battle pool was regenerated by an `assemble` run before the
-  vote was cast, and this particular battle didn't survive into the new
-  pool (e.g. the source dataset entry rotated out of the sampled subset).
-  This is not itself a bug, the voter's browser tab was open against a
-  superseded pool. Ask them to reload the site and vote again.
-- **`tally.yml` runs green but the leaderboard didn't change.** Check
-  `vote-audit.json`'s `discarded` list first, every open vote issue may
-  have been legitimately discarded (new account, over the daily cap). If
-  `discarded` is empty too, there may simply have been no new vote issues
-  since the last run. A "green but skipped" tally with no commit is the
-  normal outcome of an hour with zero qualifying votes, not a failure.
-- **Two consecutive tally runs produce different leaderboards for the same
-  vote log.** This would mean a fraud rule or the ELO replay stopped being
-  a pure function of the vote log, treat it as a real bug, not an
-  operational issue: pin down which artifact differs (`vote-audit.json` vs
-  `leaderboard-*.json`), diff both runs' inputs (`battles-*.json`,
-  `voter-age-cache.json`) to rule out the data dir itself changing between
-  runs, and only then look at `arena/fraud.py` / `arena/cli.py`'s replay
-  path.
-- **The daily `assemble` run invalidated votes that were about to be
-  tallied.** It shouldn't, battle ids are content hashes of
-  `(modality, dataset, lang, sample, competitor pair)`, not of anything
-  `assemble` regenerates per run, so the same underlying battle keeps the
-  same id across runs. If a batch of votes really did all fail with "not
-  in the current battles pool" right after an `assemble` run, look at
-  whether the *dataset sample* or the *competitor pair* actually changed
-  (e.g. a prediction file was replaced with a different sample selection)
-  rather than assuming the hashing itself is unstable.
+- **A vote issue closes with "does not match the vote title format".** The
+  title was changed, or it was written by hand. It must be exactly
+  `vote|<battle_id>|<a|b|tie|both_wrong>`.
+- **A vote does not count with `battle_not_in_pool`.** The battle id was in no
+  battle pool when the tally first saw the issue. A browser tab that was open
+  across an assemble run can hold such an id. Reload the site and vote again.
+- **A tally run is green and no leaderboard changed.** Read `discarded` in
+  `vote-audit.json`. If it has no entry for the vote, no new vote issue
+  arrived.
+- **Two tally runs over the same record give different leaderboards.** This is
+  a defect. Compare `vote-audit.json`, the `elo-seed-*.json` files and
+  `voter-age-cache.json` of both runs, then read `replay_boards` in
+  `arena/cli.py` and `arena/fraud.py`.
+- **Votes fail after an assemble run.** A battle id changes only when the
+  sample or the fighter pair changes. Check whether a prediction file was
+  replaced with other samples.
 
 ---
 [← Runner](runner.md) · [Home](index.md) · [Specification →](SPECIFICATION.md)

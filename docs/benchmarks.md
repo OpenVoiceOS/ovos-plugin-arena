@@ -1,22 +1,30 @@
 # Benchmarks
 
+<!-- agent-hint
+covers: the benchmark scripts, their flags, the sample cap, the prediction repos and how to add a benchmark
+source: benchmarks, runner/media_bench.py, runner/intent_bench.py, runner/audio_io.py, registry/loaders.py
+generated: no
+verify: python3 docs/check_examples.py
+see: runner.md, reproduce-a-row.md
+-->
+
 A benchmark run loads an eval dataset and the registry fighters, runs the
 real OVOS plugins offline, and writes one prediction row per sample (§3.2).
-The arena has no CI workflow that runs predictions. Runs happen on a laptop
-or on your own box, and a person uploads the rows. The `assemble` workflow
+No CI workflow of the arena runs a benchmark. A run happens on a machine of
+the person who runs it, and that person uploads the rows. The `assemble` workflow
 then turns the published rows into benchmark boards, battle pools and ELO
 seeds.
 
-There are two ways to run a benchmark:
+The benchmark scripts in `benchmarks/` run one dataset, or one family of
+datasets, from the command line. They use `registry/` for fighters and
+datasets, `runner/` to run a fighter, and `arena/metrics.py` to score it.
 
-- The **benchmark notebooks** in the `benchmarks/` folder of
-  [OpenVoiceOS/ngi0-notebooks](https://github.com/OpenVoiceOS/ngi0-notebooks)
-  run a whole league over many test sets and print the boards.
-- The **benchmark scripts** in `benchmarks/` run one dataset, or one family
-  of datasets, from the command line.
-
-Both call the same arena code: `registry/` for fighters and datasets,
-`runner/` to run a fighter, and `arena/metrics.py` to score it.
+The repository
+[OpenVoiceOS/ngi0-notebooks](https://github.com/OpenVoiceOS/ngi0-notebooks)
+holds notebooks that run a whole league over many test sets:
+[`ww_benchmark.ipynb`](https://github.com/OpenVoiceOS/ngi0-notebooks/blob/dev/benchmarks/ww_benchmark.ipynb)
+and
+[`intent_benchmark.ipynb`](https://github.com/OpenVoiceOS/ngi0-notebooks/blob/dev/benchmarks/intent_benchmark.ipynb).
 
 ## Where rows are published
 
@@ -38,62 +46,6 @@ Inside a repo, the rows of one fighter and language are one file:
 `predictions/<lang>/<competitor_id>.jsonl`. A policy-capped dataset also has
 `sample_sets/<ll_RR>.json`, the manifest of the sample ids that a run selects.
 
-## The benchmark notebooks
-
-The notebooks are in the `benchmarks/` folder of the ngi0-notebooks
-repository, not in this one.
-[`ww_benchmark.ipynb`](https://github.com/OpenVoiceOS/ngi0-notebooks/blob/dev/benchmarks/ww_benchmark.ipynb)
-runs the wake word fighters on the clip test sets and, with
-`RUN_STREAM = True`, on the false wake-up sets. The intent leagues have their own
-notebook,
-[`intent_benchmark.ipynb`](https://github.com/OpenVoiceOS/ngi0-notebooks/blob/dev/benchmarks/intent_benchmark.ipynb).
-Each notebook pins one commit of this repository. The rest of this section
-describes the wake word notebook.
-
-The notebook keeps its settings in one Settings cell. An environment
-variable of the same name, or a line `NAME=value` in a `.env` file,
-overrides a setting.
-
-**The arena commit is pinned.** The setting `ARENA_REF` holds one 40-character
-commit of this repository. The notebook fetches exactly that commit, puts it
-on `sys.path`, and imports `registry`, `runner` and `arena` from it. The
-fighters, the test sets, the code that runs a fighter and the scoring code
-are thus those of `ARENA_REF`. To repeat a run, keep `ARENA_REF`. To run with
-newer fighters or datasets, set it to a newer commit.
-
-**The steps.** The notebook installs the plugins from PyPI, runs the
-fighters with the arena's runner, and scores the rows with
-`arena.metrics.build_benchmark_board`. The board is the same board the arena
-builds. The notebook also counts the errors itself, and the column
-`own count agrees` says whether its count gives the same error rate. The
-columns `published …` show what the arena published for the same fighter. A
-run that stops can start again: the rows already written stay, and only the
-missing clips run.
-
-The main settings are:
-
-| Setting | What it does |
-|---|---|
-| `DATASETS` | The arena test sets to run. |
-| `FIGHTERS` | The fighters to run. |
-| `PLUGINS` | The plugins to run. |
-| `SMOKE` | A small run with no upload. |
-| `UPLOAD`, `HF_TOKEN` | Send the rows to the prediction repos. The token needs write access to the OpenVoiceOS organisation. |
-| `ARENA_REF` | The arena commit to use. |
-| `OUTPUT_DIR` | The folder for the rows and the tables. |
-| `MAX_PER_CLASS` | Clips per class per test set. |
-| `RUN_STREAM`, `STREAM_RECORDINGS` | Also stream recordings, and how many per test set. |
-| `SAME_PHRASE_ONLY` | Run a detector only on the test sets of its own phrase. |
-
-**How `UPLOAD` merges.** A local file replaces the published file of the
-same path, so the notebook merges first. For each local file
-`predictions/<lang>/<competitor_id>.jsonl`, it downloads the published file
-of the same fighter and language, and appends every published row whose
-`sample_id` is not in the local file. No published row is lost. Then the
-notebook uploads. It uploads a clip test set only when every fighter on it
-has 30 or more clips (`MIN_BOARD_SAMPLES`). The rows of the audio with no
-wake word that it streams stay on your machine.
-
 ## The benchmark scripts
 
 Each script runs one registry dataset, or one family. Every script
@@ -113,16 +65,7 @@ and loads the plugin only when a language still has work. Rows go to
 | `intent_snips.py` | `snips` |
 
 The dataset of an intent script is fixed. These scripts have no `--dataset`
-flag. `python benchmarks/intent_snips.py --help` prints:
-
-```
-usage: intent_snips.py [-h] [--competitors COMPETITORS] [--langs LANGS]
-                       [--max-samples MAX_SAMPLES] [--output-dir OUTPUT_DIR]
-                       [--upload] [--hf-owner HF_OWNER]
-                       [--train-timeout-secs TRAIN_TIMEOUT_SECS]
-                       [--train-max-rss-mb TRAIN_MAX_RSS_MB]
-                       [--transcript-cache-dir TRANSCRIPT_CACHE_DIR]
-```
+flag.
 
 | Flag | Meaning |
 |---|---|
@@ -148,16 +91,8 @@ usage: intent_snips.py [-h] [--competitors COMPETITORS] [--langs LANGS]
 | `tts_intents_prompts.py` | `intents-for-eval-prompts` | Any `tts` dataset id. |
 | `vad_speech.py` | `speech-vs-nonspeech-en-US` | Any `vad` dataset id. |
 
-The `--dataset` value is a registry id of the script's modality. The script
-of a wake word phrase is a default, not a limit. `python
-benchmarks/ww_hey_mycroft.py --help` prints:
-
-```
-usage: ww_hey_mycroft.py [-h] [--dataset DATASET] [--competitors COMPETITORS]
-                         [--langs LANGS] [--max-samples MAX_SAMPLES]
-                         [--output-dir OUTPUT_DIR] [--upload]
-                         [--hf-owner HF_OWNER]
-```
+The `--dataset` value is a registry id of the script's modality. The wake
+word phrase in a script name is a default, not a limit.
 
 | Flag | Meaning |
 |---|---|
@@ -183,10 +118,9 @@ python benchmarks/ww_hey_mycroft.py --competitors vosk-ww-hey-mycroft --max-samp
 When a fighter's plugin is not installed, the script logs an error for that
 fighter, goes on with the next one, and exits 0.
 
-This run streams the first recording of the English false wake-up set, 30
-minutes of read speech, through the same fighter. It writes one row with
-`prediction: "WW_STREAM"`, the `category` of the recording and the events
-of the fighter:
+This run streams the first recording of the English false wake-up set
+through the same fighter. It writes one row with `prediction: "WW_STREAM"`,
+the `category` of the recording and the events of the fighter:
 
 ```bash
 python benchmarks/ww_stream.py --dataset ww-negatives-en-US \
@@ -198,16 +132,18 @@ python benchmarks/ww_stream.py --dataset ww-negatives-en-US \
 A dataset with a `sample_policy` sets the cap of a run. `--max-samples` can
 make a run smaller than the policy cap, for a smoke test. A larger value is
 cut to the policy cap. Without a policy, `--max-samples` keeps the first rows
-in corpus order. [Datasets](datasets.md) shows the policy of every set.
+in corpus order. The intent scripts are the exception on a text dataset: they
+draw rows from every bucket in proportion (`runner.intent_bench.stratified_sample`).
+[Datasets](datasets.md) shows the policy of every set.
 
 ### Upload from a script
 
 `--upload` sends the local folder of the dataset as it is. A local file
 replaces the published file of the same fighter and language. A script does
 not merge the published rows first. To add rows to a published fighter,
-download its published file into the output folder before the run, or use the
-wake word notebook, which merges. The fleet runner (`runner.autorun`) also starts from
-the published file. See [Runner](runner.md).
+download its published file into the output folder before the run. The fleet
+runner (`runner.autorun`) starts from the published file. See
+[Runner](runner.md).
 
 ## Adding a benchmark
 
