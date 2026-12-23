@@ -228,6 +228,12 @@ repo, refusing to publish (unless `--force`) if the new row count drops
 more than 20% below what is currently published — a guard against a
 transient GitHub API failure silently truncating the live dataset.
 
+The build prints `LOCALE CONTENT WARNINGS` when a split's function words
+match another profiled language by a wide margin. It then lists the split's
+rows for review. The check covers English, Finnish and Swedish. It reports
+likely mismatches but does not reject rows, change the exit code, or move a
+dataset pin. A person reviews each warning before changing source data.
+
 Regenerate whenever skills merge new or edited golden-utterances rows:
 
 ```
