@@ -81,8 +81,12 @@ to `OpenVoiceOS/ovos-tts-bench-<dataset_id>`.
 `python -m runner.rescore_tts --dataset-id <id>` adds missing SIGMOS, DNSMOS
 and NISQA scores to published rows from the stored clips, with no new
 synthesis. With `--rejudge-intelligibility` it also runs the full judge panel
-on rows that a single judge scored. It skips a row with no `audio_url`, and
-it adds no quality scores to a row with `silent_audio: true`.
+on three kinds of row: a row that a single judge scored, a row whose stored
+judge is not the one its language resolves to, and a row marked
+`not_available` whose language has a judge. A single-judge row of a language
+with no judge, scored by `whisper-base` or by no judge, becomes
+`not_available` instead. It skips a row with no `audio_url`, and it adds no
+quality scores to a row with `silent_audio: true`.
 
 ## The judges
 
@@ -288,7 +292,9 @@ on naturalness alone, and the row says so.
   the known biases.
 - **Judge revisions are recorded, not enforced.** `onnx_asr.load_model` has
   no revision argument. It loads the current model of the Hub repo. The
-  revision on the row is the commit pinned when the judge was chosen.
+  revision on the row is the commit that this repo pins for the judge. For an
+  ASR judge with no pinned commit, it is `main` or the version of
+  `ovos-stt-plugin-onnx-asr`.
 - **A panel member can be weak.** `whisper-base` is in every panel. On a
   language it transcribes poorly, it lowers the agreement of every clip
   alike.

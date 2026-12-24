@@ -69,7 +69,7 @@ Use what you can see:
 
 ## Auditing discards
 
-Every run that replays the record writes `vote-audit.json` again. It is not an
+Each `assemble` and `tally` run writes `vote-audit.json` again. It is not an
 append-only log. It holds:
 
 - `counted`: the number of votes that moved a rating.
@@ -129,8 +129,8 @@ makes them differ from a replay, delete them and build them again with
 
 ## Alarms
 
-Five workflows write or check the committed data: `assemble.yml`,
-`tally.yml`, `replay-proof.yml`, `pages.yml` and `publish-sample-sets.yml`.
+Five workflows report their own failures: `assemble.yml`, `tally.yml`,
+`replay-proof.yml`, `pages.yml` and `publish-sample-sets.yml`.
 Each one opens an issue with the `ci-failure` label and the title
 `CI: <workflow name> failing` when a run fails, through
 `.github/actions/notify-failure`. The next good run of the same workflow
@@ -210,10 +210,10 @@ A person decides whether to move a pin.
   a defect. Compare `vote-audit.json`, the `elo-seed-*.json` files and
   `voter-age-cache.json` of both runs, then read `replay_boards` in
   `arena/cli.py` and `arena/fraud.py`.
-- **Votes fail after an assemble run.** A battle id changes only when the
-  sample or the fighter pair changes. Check whether a prediction file was
-  replaced with other samples, or whether the capped pool left the battle
-  out.
+- **Votes fail after an assemble run.** A battle id changes only when its
+  battle group, dataset, language, sample or fighter pair changes. Check
+  whether a prediction file was replaced with other samples, or whether the
+  capped pool left the battle out.
 
 ---
 [← Runner](runner.md) · [Home](index.md) · [Specification →](SPECIFICATION.md)

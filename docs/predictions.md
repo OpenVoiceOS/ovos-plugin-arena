@@ -152,8 +152,8 @@ it from the source, never from the fighter:
   `en-US/00042`. The index is the position of the row in the source.
 - Wake word clip sets: the path of the clip in the source repo. A clip from a
   pooled negative set has the prefix `<dataset_id>/`.
-- Parquet audio corpora: the id column when the dataset names one, else the
-  file name of the audio, else `sample_<index>` with six digits.
+- Parquet audio corpora: the file name of the audio, else `sample_<index>`
+  with six digits.
 
 The queue daemon uses another form, `<index>_<name>`, so its ids do not match
 the ids of the benchmark runners ([Runner](runner.md#the-queue-daemon)).

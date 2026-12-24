@@ -87,7 +87,8 @@ out, since a fighter never meets itself.
 In **Benchmark** mode (shown here), with all datasets selected, each dataset
 where both fighters have a score counts as one win, loss or tie. With one
 dataset selected, a cell shows the difference of the primary metric.
-**Votes** mode builds the grid from votes.
+**Votes** mode builds the grid from decided battles: the benchmark-seeded
+battles of the pools plus every counted human vote.
 
 ![Matchups grid for Intent · Trains at boot in en-US, Benchmark mode: a heatmap of win rates with fighters in rank order and a masked diagonal](img/matchups.png)
 

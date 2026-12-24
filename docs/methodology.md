@@ -625,10 +625,10 @@ judge inserted is correctly voted out rather than kept by default.
 **Languages with no judge are not scored for intelligibility.** A language is
 only judgeable if some ASR model actually covers it: an ovos-config offline-STT
 recommend, an entry in the `ovos-stt-plugin-onnx-asr` registry, or a judge this repo pins for it. A
-language with none of those still *resolves* to `whisper-base`, but only through the
-plugin's blanket default. No model is trained on it, so the panel transcribes
-noise, and the round-trip error rate measures the coverage of the ASR models,
-not the voice.
+language with none of those has no judge: `resolve_judge_model` raises an error
+for it. The plugin alone would load its default model, `whisper-base`, which has
+no training on that language. The error rate would then measure the coverage of
+the ASR models, not the voice.
 
 `runner/asr_judges.py::judge_available` decides this per clip language, by asking the installed plugin rather than
 a table kept here, so a language the plugin has claimed is never mistaken for
@@ -663,9 +663,13 @@ stored row, with no ASR re-run:
   recomputation reads.
 
 - `intelligibility_judge` / `intelligibility_judge_revision`, the primary
-  judge's model id and pinned HF commit sha (`resolve_judge_model`'s
-  choice, the language-specific model when one exists, `whisper-base`
-  otherwise), recorded for provenance the same way `utmos_judge` is
+  judge's model id and revision (`resolve_judge_model`'s choice: the
+  ovos-config recommend, else the judge that this repo pins, else the entry of
+  the plugin registry). The revision is the HF commit that this repo pins for
+  the model. With no pinned commit, it is `main`, or
+  `ovos-stt-plugin-onnx-asr <version>` for a judge that only the plugin
+  registry names. Both fields are recorded for
+  provenance the same way `utmos_judge` is
   (`onnx_asr.load_model` cannot pin a revision at load time, see
   `runner/asr_judges.py`).
 

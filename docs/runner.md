@@ -416,8 +416,10 @@ Each run:
    upload=...` summary line per pair run, plus a totals line, and always
    exits 0. Two other outcomes get their own DISTINCT summary line, never
    conflated with each other or with a normal run:
-   - `one-shot: nothing to do — ...`: every eligible candidate was
-     checked and is genuinely complete;
+   - `one-shot: nothing to do — ...`: every candidate of the lowest-coverage
+     tier was checked and is complete. Pairs of a higher tier can still have
+     work. With `--no-seed`, or when the presence listing fails, the check
+     covers every eligible pair whose fighter is not in quarantine;
    - `one-shot: discovery-bound, 0 pairs drawn, N candidate(s) probed —
      ran out of time-budget before finding a usable pair`: the deadline
      elapsed while still walking candidates (a slow completeness check on

@@ -49,8 +49,9 @@ frame of every clip would then count as speech. A fighter with an empty
 empty.
 
 A row holds `competitor_id`, `sample_id`, `dataset_id`, `dataset_revision`,
-`lang`, `modality`, `plugin_id`, `plugin_version`, `runner_version`, `label`,
-`prediction`, `audio_url`, `latency_ms` and the performance columns
+`lang`, `modality`, `plugin_id`, `plugin_version`, `runner_version`,
+`created_at`, `label`, `prediction`, `audio_url`, `latency_ms` and the
+performance columns
 ([Predictions](../predictions.md)).
 
 `label` is `speech` or `non_speech`. `prediction` is `speech` or `silence`.

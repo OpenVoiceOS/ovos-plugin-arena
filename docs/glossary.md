@@ -71,8 +71,9 @@ trained model whose plugin is not `ovos-ww-plugin-wakeforge` (WakeHuBERT).
 
 **fighter** (competitor). One plugin with one config that a user can ship:
 one JSON file in `registry/competitors/<league>/`. The same plugin with
-another model or threshold is another fighter. Boards, battles and ladders
-key on `competitor_id`.
+another model is another fighter. In the wake word and VAD leagues, another
+threshold is not another fighter. Boards, battles and ladders key on
+`competitor_id`.
 
 **free-form battle.** A battle with no sample. A voter who tested two
 plugins outside the arena says which one they prefer. The pool is

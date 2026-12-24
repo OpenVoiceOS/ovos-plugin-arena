@@ -9,11 +9,11 @@ see: registry.md, benchmarks.md
 -->
 
 A fighter (competitor) is one plugin configuration that a user can paste into
-`mycroft.conf` and run. The same plugin with another model, another threshold
-or another language is another fighter, in its own file. To put your OVOS
-plugin on the boards, add one JSON file per configuration to the registry and
-open a pull request. When a fighter has published prediction rows, it appears
-on the boards and earns an
+`mycroft.conf` and run. The same plugin with another model or another language
+is another fighter, in its own file. In the wake word and VAD leagues, another
+threshold is not another fighter. To put your OVOS plugin on the boards, add
+one JSON file per configuration to the registry and open a pull request. When a
+fighter has published prediction rows, it appears on the boards and earns an
 [embeddable rank badge](leagues.md#rank-badges).
 
 ## 1. Write the competitor file
