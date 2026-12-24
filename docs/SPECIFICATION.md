@@ -360,7 +360,7 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
 - **R13, Vote fraud rules** (`arena/fraud.py`, pure functions of the vote
   log, see `docs/methodology.md` for the full rationale):
   - one vote per (voter, battle), on the R1 battle identity.
-  - a per-voter, per-league, per-UTC-day cap (`DAILY_VOTE_CAP = 50`).
+  - a per-voter, per-battle-group, per-UTC-day cap (`DAILY_VOTE_CAP = 50`).
   - an account-age gate (`NEW_ACCOUNT_MIN_DAYS = 7`) that uses a
     creation-date cache, fetched once per author and persisted
     (`voter-age-cache.json`). The replay step itself MUST NOT touch the

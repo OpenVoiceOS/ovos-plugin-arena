@@ -496,12 +496,12 @@ discard except an invalid title and a repeat vote on the same battle.
   `battle_id` already encodes `(dataset, sample, competitor pair)` (§4 R4),
   this is exactly "one vote per voter per battle-pair-on-a-dataset-entry".
 
-- **Per-voter, per-league, per-day cap** (`DAILY_VOTE_CAP = 50`, `apply_daily_cap`). Votes are processed in
+- **Per-voter, per-battle-group, per-day cap** (`DAILY_VOTE_CAP = 50`, `apply_daily_cap`). Votes are processed in
   their deterministic order (issue number ascending). Once a voter passes the
-  cap for a given modality on a given UTC calendar day, further votes that day
-  are discarded with reason `daily_vote_cap_exceeded`. The cap is per modality, not global, so a
-  voter legitimately evaluating multiple leagues in one sitting is not
-  penalized.
+  cap for a battle group on a UTC calendar day, further votes that day
+  are discarded with reason `daily_vote_cap_exceeded`. The cap is per battle group, not global, so a
+  voter who votes in more than one group on one day is not penalized. The four
+  intent leagues are one battle group and share one cap.
 
 - **Account-age gate** (`NEW_ACCOUNT_MIN_DAYS = 7`, `apply_account_age_gate`). A vote from an account created less than 7
   days before the vote is discarded with reason `account_too_new`. The account creation
