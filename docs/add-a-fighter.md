@@ -334,7 +334,8 @@ dataset. Then:
 1. `assemble.yml` runs daily (or `python -m arena.cli assemble` locally). It
    adds the fighter to the benchmark board, and pairs it with the other
    fighters of the same battle group and language for the blind battle pools.
-   A pool holds at most 200 battles, so it does not hold every pair.
+   A pool holds at most 200 battles. When a group has more than 200 pairs,
+   the pool does not hold every pair.
 2. `pages.yml` builds the site from the new data and deploys it. The fighter
    gets a card at `/fighter/<competitor_id>` and an entry on the benchmark
    board. It enters the ELO ladder of its battle group and language, and
