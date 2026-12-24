@@ -86,8 +86,9 @@ it adds no quality scores to a row with `silent_audio: true`.
 
 ## The judges
 
-Every judge is pinned. The row records the judge and its revision beside each
-score.
+The four judges below are pinned to a commit. The row records the judge and its
+revision beside each score. The ASR judges of the intelligibility check record
+a revision but do not enforce it (see [Known limits](#known-limits)).
 
 | Judge | Model repo | What it scores | Row keys |
 |---|---|---|---|
@@ -259,8 +260,10 @@ for TTS, so every board entry is marked `sample_set: "unmanaged"`.
 **The same prompts for every fighter.** Every fighter of a language reads
 the same prompt file, in the same order.
 
-**Pinned judges.** Each judge is a fixed model commit, and every row records
-it. A score from another judge revision is visible as such.
+**Recorded judges.** Each UTMOS, SIGMOS, DNSMOS and NISQA judge is a fixed
+model commit. An ASR judge loads the current model of its repo
+([Known limits](#known-limits)). A row records a revision for each judge that
+scored it.
 
 **One recogniser per language.** A board that mixes primary intelligibility
 judges warns, and pairs with different judges give no intelligibility

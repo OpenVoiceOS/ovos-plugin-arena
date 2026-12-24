@@ -102,8 +102,10 @@ the same data directory gives the same leaderboards.
 
 ## Replay proof
 
-`.github/workflows/replay-proof.yml` runs `verify-replay` after each assemble
-and tally run, on a push to `dev`, and daily. The command replays
+`.github/workflows/replay-proof.yml` runs `verify-replay` after each successful
+`assemble` or `tally` run, on each push to `dev` that does not change
+`arena/metrics.py`, `arena/assembler.py` or `arena/cli.py`, and once a day. The
+command replays
 `votes.jsonl` through the function that `tally` and `assemble` use, and
 compares the result with every `leaderboard-<group>-<lang>.json` and with
 `vote-audit.json`. It ignores `generated_at`. It reads no network. Exit code 0

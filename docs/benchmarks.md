@@ -132,8 +132,11 @@ python benchmarks/ww_stream.py --dataset ww-negatives-en-US \
 A dataset with a `sample_policy` sets the cap of a run. `--max-samples` can
 make a run smaller than the policy cap, for a smoke test. A larger value is
 cut to the policy cap. Without a policy, `--max-samples` keeps the first rows
-in corpus order. The intent scripts are the exception on a text dataset: they
-draw rows from every bucket in proportion (`runner.intent_bench.stratified_sample`).
+in corpus order. There are two exceptions. The intent scripts draw rows of a
+text dataset from every bucket in proportion
+(`runner.intent_bench.stratified_sample`). The VAD script applies the cap to
+each class. It picks the non-speech clips of a `speech-vs-nonspeech` set at
+even steps through the sorted listing of each corpus of the shared pool.
 [Datasets](datasets.md) shows the policy of every set.
 
 ### Upload from a script

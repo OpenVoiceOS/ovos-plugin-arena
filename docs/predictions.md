@@ -55,7 +55,7 @@ set. Two test sets that share one training set each have their own repos.
 |---|---|---|
 | `README.md` | The dataset card. It declares one split per language and names the funder. A repo with manifests and no card gets a card that describes the manifests. | the benchmark upload, `python -m runner.publish_sample_set` |
 | `predictions/<lang>/<competitor_id>.jsonl` | Every row of one fighter in one language. | the benchmark upload, the fleet runner, the queue daemon |
-| `audio/<lang>/<competitor_id>/<text>.wav` | TTS only: the clip a fighter synthesised for a prompt. | the TTS benchmark upload |
+| `audio/<lang>/<competitor_id>/<hash>.wav` | TTS only: the clip a fighter synthesised for a prompt. `<hash>` is the first 16 hex digits of the SHA-1 of the prompt text. | the TTS benchmark upload |
 | `sample_sets/<lang>.json` | The sample ids a capped dataset scores. The hyphen in `<lang>` becomes an underscore, for example `sample_sets/en_US.json`. | `python -m runner.publish_sample_set` |
 
 The card declares a split per language. The split name is the language tag
@@ -71,14 +71,24 @@ at the repo root is not a prediction file for the assembler.
 
 ### How a file grows
 
-A benchmark run writes rows to a local file first:
+A benchmark run writes rows to a local file first. An audio run writes
 `<output-dir>/<dataset_id>/<league>/predictions/<lang>/<competitor_id>.jsonl`.
-The default `--output-dir` is `predictions`. A second run skips every sample
-id that the file already holds, so a run can stop and start again.
+An intent run writes
+`<output-dir>/<dataset_id>/<store>/<lang>/<competitor_id>.jsonl`, where
+`<store>` is `intent_template`, `intent_keyword` or `intent`. The default
+`--output-dir` is `predictions`. A second run skips every sample id that the
+file already holds, so a run can stop and start again.
 
-An upload sends the whole local file to the same path in the repo, and the
-new file replaces the old one. The local file is the source of truth, so the
-remote file is always a superset of the previous upload.
+An upload sends the whole local file to
+`predictions/<lang>/<competitor_id>.jsonl` in the repo, and the new file
+replaces the old one. The local file is the source of truth. A benchmark script
+does not merge the published rows first. An upload from an empty output folder
+thus replaces the published rows of a fighter and language with the rows of
+that run only. To add rows to a published fighter, download its published file
+into the output folder before the run
+([Benchmarks](benchmarks.md#upload-from-a-script)). The fleet runner starts
+from the published file when the output folder holds none, unless you give
+`--no-seed`.
 
 When the registry pins a dataset to a commit, the runner first removes rows
 of any other revision from the local file
@@ -103,7 +113,7 @@ not define into `extras`.
 | `plugin_id` | string | The `plugin` of the fighter. An intent fusion writes `ensemble`. |
 | `modality` | string | The league the row is scored in. A streaming row of a `wake_word` fighter writes `ww_stream`. |
 | `schema_version` | integer | 2 for a row in this shape. A legacy STT row gets 1 when the loader converts it. |
-| `plugin_version` | string | `<distribution>==<version>` of the plugin that ran. An intent row joins one entry per engine with `;`, plus `<model>@<commit>` for a pretrained model. |
+| `plugin_version` | string | `<distribution>==<version>` of the plugin that ran. An intent row uses `<plugin id>==<version>`, joins one entry per engine with `;`, and adds `<model>@<commit>` for a pretrained model. |
 | `runner_version` | string | `ovos-plugin-arena==<version>`. |
 | `created_at` | string | UTC time of the answer, ISO 8601. |
 | `dataset_revision` | string | The commit sha of the source dataset that the run read. |

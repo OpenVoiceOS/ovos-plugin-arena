@@ -299,8 +299,10 @@ and `voter-age-cache.json`. `ovos-arena verify-replay` runs the same
 field by field, with the published file, and it ignores `generated_at`. It
 also compares `vote-audit.json`. Any difference makes the command fail.
 
-`replay-proof.yml` runs this check after each `assemble` or `tally` run, on
-each push to `dev`, and once a day. Run it on your own clone:
+`replay-proof.yml` runs this check after each successful `assemble` or `tally`
+run, on each push to `dev` that does not change `arena/metrics.py`,
+`arena/assembler.py` or `arena/cli.py`, and once a day. Run it on your own
+clone:
 
 ```bash
 python -m arena.cli verify-replay --data-dir frontend-static/public/data

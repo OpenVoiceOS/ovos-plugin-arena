@@ -131,8 +131,11 @@ for p in pathlib.Path('/path/to/workdir').glob('manifest_*.json'):
 
 The registry decides how many rows a run draws per dataset and language. The
 `sample_policy` (`max_samples`, `seed`) of a dataset file caps the row count
-and pins a fixed subset: the corpus rows are shuffled with that seed and cut
-to `max_samples`, so every fighter and every run draw the same rows. Large
+and pins a fixed subset. On a parquet corpus, the rows are shuffled with that
+seed and cut to `max_samples`. On a wake word clip set, the cap applies to each
+class. The positives and the listed negatives are picked at even steps through
+the sorted file listing. The clips of a pooled spoken-word set are a seeded
+shuffle of that set. Every fighter and every run thus draw the same rows. Large
 corpora and the wake word clip sets carry a policy. A dataset without one is
 read in full. [Datasets](datasets.md) shows the policy of every set.
 
@@ -325,7 +328,7 @@ Resume is layered, same as every other bench script:
 - **Row-level**: each pair's local shard
   (`<output-dir>/<dataset_id>/<modality>/predictions/<lang>/<competitor_id>.jsonl`)
   is the same file `run_competitor_lang` uses everywhere else. The
-  `sample_id` scheme is the existing v2 index-prefixed one, so a killed
+  `sample_id` values are those of the benchmark scripts, so a killed
   process resumes mid-dataset by re-reading `done_samples()` from that file,
   no recomputation.
 - **Cross-host**: the first time a pair is touched, if there's no local
@@ -421,15 +424,17 @@ Each run:
      is NOT the same as "nothing to do": there might well be work left,
      the run simply never got to look at all of it.
 
-**Resilience**: if the chosen fighter's plugin fails to load outright (a
-missing plugin package or system dependency, e.g. `espeak-ng`), the pair's
-fighter is quarantined exactly as in forever-mode and the shuffled walk
-continues onto the next candidate instead, up to `--max-attempts` (default
-3) real draws before that round gives up.
+**Resilience**: a fighter whose plugin package is not installed is left out
+before the draw. The log line holds `fighter(s) skipped: plugin not installed`.
+If the plugin of the chosen fighter fails to load (for example, a missing
+system dependency such as `espeak-ng`), the pair's fighter is quarantined
+exactly as in forever-mode and the shuffled walk continues onto the next
+candidate instead, up to `--max-attempts` (default 3) real draws before that
+round gives up.
 
 **Filters**: `--include`/`--exclude` (competitor id globs) and `--datasets`
 (dataset id globs) narrow the random pick to a subset instead of the full
-pool, for example `--include 'vosk-*' --datasets common-voice-*` populates a
+pool, for example `--include 'vosk-*' --datasets 'minds14-*'` populates a
 newly added fighter's or dataset's coverage.
 
 ---

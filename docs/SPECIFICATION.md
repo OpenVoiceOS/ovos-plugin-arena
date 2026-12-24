@@ -101,7 +101,7 @@ benchmark board ranks by and what seeds ELO) are specified in
 
 ```
 registry/*.json ──► benchmarks/<bench>.py ──► HF dataset
-                                              predictions/<competitor_id>.jsonl
+                                              predictions/<lang>/<competitor_id>.jsonl
                                                    │ assemble.yml (daily)
                                                    ▼
                       frontend-static/public/data/*.json
@@ -289,10 +289,10 @@ A benchmark script (`benchmarks/<bench>.py`) MUST:
 
 | File | Content |
 |---|---|
-| `battles-<mod>-<lang>.json` | Blind A/B pool (capped, pair-interleaved) |
-| `benchmark-<mod>-<lang>.json` | Auto-metric board straight from predictions |
-| `elo-seed-<mod>-<lang>.json` | Benchmark-derived initial ELO ledger |
-| `leaderboard-<mod>-<lang>.json` | ELO board (seed + human votes) |
+| `battles-<group>-<dataset>-<lang>.json` | Blind A/B pool (capped, pair-interleaved) |
+| `benchmark-<league>-<dataset>-<lang>.json` | Auto-metric board straight from predictions |
+| `elo-seed-<group>-<lang>.json` | Benchmark-derived initial ELO ledger |
+| `leaderboard-<group>-<lang>.json` | ELO board (seed + human votes) |
 | `competitors.json` | Bestiary export of the registry |
 | `index.json` | Catalogue of all of the above |
 
@@ -389,8 +389,7 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   `n_scored` reported). `arena/assembler.py:seed_elo` treats a
   significantly-higher-UTMOS clip as an auto-battle win (§4 R5) under the
   same significance gate (R5a) and per-pair weight cap (R5b) as every other
-  league. It also carries a bootstrap confidence interval (R11) like every
-  other benchmark board. Human votes refine the ladder from that seed: there
+  league. It also carries a bootstrap confidence interval (R11). Human votes refine the ladder from that seed: there
   is no ground-truth reference that makes one synthesis "correct".
 
 ## 5. Rating system
@@ -425,12 +424,15 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   recorded wins or zero recorded losses converges to a finite, ordered
   rating rather than collapsing to 0 or diverging to infinity.
 - **R11, Benchmark boards carry confidence intervals.** Every
-  `BenchmarkEntry` (§3, `benchmark-<mod>-<lang>.json`) carries a seeded
-  bootstrap 95% CI on its primary metric
-  (`arena/metrics.py:primary_metric_ci`), mean-of-indicator bootstrap for
-  accuracy/error-rate metrics, ratio-of-summed-counts bootstrap (resampling
-  `(errors, reference_words)` pairs, never per-utterance WER values) for
-  STT's `wer_mean`. `BenchmarkEntry.tied_with_leader` marks entries whose CI
+  `BenchmarkEntry` (§3, `benchmark-<league>-<dataset>-<lang>.json`) with scored
+  rows carries a seeded bootstrap 95% CI
+  (`arena/metrics.py:primary_metric_ci`). The false wake-up boards of
+  `ww_stream` are the exception: their entries carry no interval. The bootstrap
+  is mean-of-indicator for accuracy and error-rate metrics, and a mean of the
+  UTMOS values for TTS. For STT it is a ratio-of-summed-counts bootstrap
+  (resampling `(errors, reference_words)` pairs, never per-utterance WER
+  values), so it is an interval of the pooled WER, not of `wer_mean`.
+  `BenchmarkEntry.tied_with_leader` marks entries whose CI
   overlaps the #1 entry's CI. See `docs/methodology.md` for the full
   rationale.
 - **§E, WER normalization is canonical and versioned.** Before computing
@@ -565,19 +567,21 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   of its own, it is a strategy: it competes in the league its own training
   regime implies (§2.1), same as any other engine.
 
-  **Vote replay policy.** A vote counts toward the replay only if the battle
-  it references is present in the committed pool for its group. A
-  battle id is a content hash of `(battle_group, dataset, lang, sample,
+  **Vote replay policy.** `tally` resolves a vote against the committed battle
+  pools once, when it first records the issue
+  (`arena/cli.py:ingest_vote_issues`). A battle id is a content hash of
+  `(battle_group, dataset, lang, sample,
   sorted(competitor_a, competitor_b))`, so an id survives a fighter changing
-  league — the group it hashed does not change. A vote whose battle is no
-  longer in the pool (a retired fighter, a re-swept sample) is discarded
-  exactly like any other "battle not in pool" vote
-  (`arena/cli.py:cmd_tally`), recorded in `vote-audit.json`, never silently
-  dropped. This is a pure function of the vote log plus the committed
-  battles pools (themselves a pure function of the registry and published
-  predictions, P5), so replay stays deterministic and network-free, same as
-  the rest of `tally`. The public vote log (the GitHub issue) itself is
-  never edited or deleted by this rule.
+  league. A battle id that is in no pool at that moment is recorded with the
+  reason `battle_not_in_pool`. Otherwise the record keeps the fighter pair,
+  dataset, language and sample. The replay reads them from the record and never
+  reads a pool, so a battle that later leaves the pool still replays. A vote
+  whose fighter is not in the ELO seed of its ladder is discarded as
+  `competitor_retired` (`arena/cli.py:replay_boards`). `vote-audit.json` lists
+  every discard. The replay is a pure function of the vote record, the seeds
+  and the voter age cache, so it stays deterministic and network-free (P5).
+  The public vote log (the GitHub issue) itself is never edited or deleted by
+  this rule.
 - **R17, Streaming wake word is a separate board, not a compat shim.**
   Isolated-clip benchmarking (§3, wake_word league) structurally favors
   clip-shaped detectors: a streaming detector never gets to fire the way it
@@ -613,8 +617,10 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   ranks, vote counts. `generated_at` ignored). A mismatch means the
   published data is not what the public log actually supports, and the
   command exits non-zero with the exact diff.
-  `.github/workflows/replay-proof.yml` runs it on every push to `dev` and
-  daily, failing the build on any divergence, strictly: a league with
+  `.github/workflows/replay-proof.yml` runs it after each successful assemble
+  or tally run, on every push to `dev` that does not change `arena/metrics.py`,
+  `arena/assembler.py` or `arena/cli.py`, and daily, failing the build on any
+  divergence, strictly: a league with
   counted votes but no published board is itself a mismatch. Published
   leaderboard, ELO-seed and battles artifacts are derived data, not a
   compatibility surface. A committed artifact that the replay path cannot

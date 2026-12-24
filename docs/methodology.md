@@ -74,7 +74,7 @@ minorization-maximization iteration:
 repeated until the log-strengths stop moving (`arena/rating.py:MM_TOLERANCE`, default `1e-9`, capped at `MM_MAX_ITER = 200`
 rounds). This is deterministic: the same input totals always converge to the
 same strengths (up to floating point, which is itself deterministic for a fixed
-Python/platform, the result is reproduced byte-for-byte by `arena assemble` on every CI run
+Python/platform, the result is reproduced byte-for-byte by `ovos-arena assemble` on every CI run
 over the same vote log).
 
 Strengths are on an arbitrary multiplicative scale (only ratios matter for
@@ -325,7 +325,8 @@ empty every shard at the first upstream commit.
 A league's primary metric is not the only number worth ranking on. A TTS board
 scores UTMOS (naturalness), but also SIGMOS noise/coloration/discontinuity and
 DNSMOS background-noise, a listener who cares specifically about background
-noise gets no answer from "who ranks best overall". Every `leaderboard-<modality>-<lang>.json` board carries a
+noise gets no answer from "who ranks best overall". Every ladder file except those of the `intent` group
+(`leaderboard-<modality>-<lang>.json`) carries a
 `metric_ladders` map, keyed by metric name, so every row-level metric a league scores is
 independently browsable as its own full Bradley-Terry ranking, in addition to
 being a column in the benchmark table.
@@ -352,16 +353,16 @@ metric" signal to build a battle from.
 
 | Battle group | Ladders |
 | --- | --- |
-| `intent` | the primary ladder only |
+| `intent` | none: `metric_ladders` is empty, and the `entries` of the board hold the ladder |
 | `stt` | `wer_mean` (primary), `rtf` |
 | `tts` | `utmos` (primary), every SIGMOS, DNSMOS and NISQA quality dimension, `rtf` |
 | `wake_word` | `error_rate` (primary), `rtf` |
 | `vad` | `error_rate` (primary) only |
 
 The intent leagues define per-row `accuracy` and `slot_exact_match`
-(`arena.metrics.ROW_METRIC_ACCESSORS`). The assembler builds the secondary
-seeds by battle group, and the table has no entry named `intent`, so the intent
-ladder files hold no secondary ladder.
+(`arena.metrics.ROW_METRIC_ACCESSORS`). The assembler builds the metric
+ladders by battle group, and neither `PRIMARY_METRIC` nor that table has an
+entry named `intent`, so `metric_ladders` is empty in the intent ladder files.
 
 **Where this lives on disk.** The per-metric auto-battle seeds are inside
 `elo-seed-<group>-<lang>.json` (`EloSeed.secondary_metrics`), and the fitted
@@ -415,14 +416,15 @@ involved) carry the same discipline. A 0.3% WER gap on 500 clips, or a 96% vs
 than a real capability difference. Showing only the point estimate implies more
 precision than the sample size supports.
 
-Every `BenchmarkEntry` carries a seeded bootstrap 95% CI
-(`arena/metrics.py:primary_metric_ci`, `BOOTSTRAP_ROUNDS = 1000`) on its
-primary metric, using one of two strategies depending on what kind of number
-the metric is:
+Every `BenchmarkEntry` with scored rows, except on a false wake-up board,
+carries a seeded bootstrap 95% CI
+(`arena/metrics.py:primary_metric_ci`, `BOOTSTRAP_ROUNDS = 1000`), using one of
+two strategies depending on what kind of number the metric is:
 
-- **Mean of a per-row indicator** (intent `generalization_accuracy`, wake-word/VAD
-  `error_rate`), bootstrap the 0/1 indicator list directly and report the
-  percentile interval of the resampled mean.
+- **Mean of a per-row value** (intent `generalization_accuracy`, wake-word/VAD
+  `error_rate`, TTS `utmos`), bootstrap the list of per-row values (0/1
+  indicators, or UTMOS scores) and report the percentile interval of the
+  resampled mean.
 
 - **Ratio of summed counts** (STT pooled WER = total word errors / total reference
   words; the board itself ranks on `wer_mean`, the mean of per-row WER, so this
@@ -765,10 +767,11 @@ Two things this is deliberately *not*:
   one call alone. It is a coarse, per-row signal for spotting gross regressions
   across runs, not a memory profile.
 
-- **Not a per-battle vote signal.** RTF/peak-memory/model-size never feed
-  auto-battle outcomes or the ELO ladder (§ per-metric ladders above
-  covers *quality* ladders only), they are benchmark-board columns and the
-  Pareto view below, not a rating axis.
+- **Not a signal for the main ladder.** RTF, peak memory and model size never
+  move the primary ladder. RTF has its own auto-only secondary ladder for
+  `stt`, `tts` and `wake_word` ([Per-metric ladders](#per-metric-ladders)).
+  Peak memory and model size have no ladder: they are benchmark-board columns
+  and axes of the Pareto view below.
 
 **A row with none of these columns still loads.** `arena.models.
 PredictionRow` defaults every one of these fields to `None`/absent, and

@@ -116,8 +116,8 @@ one dataset: `OpenVoiceOS/ovos-<league>-bench-<dataset_id>`, named in the
 `predictions_hf` field. See [Predictions](predictions.md).
 
 **prediction row** (row). One line of a prediction file: the output of one
-fighter for one sample, with its reference and timing. `runner/schema.py`
-and `arena.models.PredictionRow` define it.
+fighter for one sample, with its reference and timing.
+`arena.models.PredictionRow` defines it.
 
 **primary metric.** The metric that sorts a board and decides the
 auto-battles. `arena.metrics.PRIMARY_METRIC` holds the default per league,

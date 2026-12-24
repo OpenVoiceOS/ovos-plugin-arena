@@ -135,8 +135,10 @@ file. The whole cascade is the configuration a user ships.
   "config": {
     "intents": {
       "pipeline": ["ovos-padatious-pipeline-plugin-medium"],
-      "ovos-padatious-pipeline-plugin-medium": {
-        "fuzz": true
+      "ovos-padatious-pipeline-plugin": {
+        "conf_high": 0.95,
+        "conf_med": 0.8,
+        "conf_low": 0.5
       }
     }
   },
@@ -149,6 +151,8 @@ file. The whole cascade is the configuration a user ships.
   "description": "Federated per-intent neural matcher trained on the intent templates."
 }
 ```
+
+The key of a config block is the plugin id without the tier.
 
 ### Example: a wake word fighter
 

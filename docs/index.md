@@ -68,8 +68,9 @@ entry of the file is one fighter. Read it in this order:
    `metrics` holds every other number the scorer computed.
 2. **The interval.** `primary_metric_ci_lower` and `primary_metric_ci_upper`
    are a seeded 95% bootstrap interval of the primary metric (1000 rounds,
-   seed 0). `tied_with_leader: true` means that this interval overlaps the
-   interval of rank 1. Treat those entries as tied with the leader. Entries
+   seed 0). For STT, the interval is of the pooled WER. A false wake-up board
+   has no interval. `tied_with_leader: true` means that this interval overlaps
+   the interval of rank 1. Treat those entries as tied with the leader. Entries
    with equal values share a rank.
 3. **The population.** `samples` is the number of scored rows.
    `sample_set: "manifest"` means that every fighter was scored on the same
