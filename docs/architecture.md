@@ -181,7 +181,7 @@ the result with the published ladders.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `assemble.yml` | Daily at 03:00 UTC<br>manual, with input `max_battles` (default 200) | One `assemble` leg per league family, then one `commit` job: prune, replay, export the index, the bestiary and the evidence, merge the summaries, alarm, commit the data to `dev`. |
-| `tally.yml` | Hourly at minute 17<br>manual | Records vote issues, rebuilds the ladders, writes the index, commits the data to `dev`, closes the processed issues. |
+| `tally.yml` | Hourly at minute 17<br>manual | Records vote issues, rebuilds the ladders, closes the processed issues, writes the index, commits the data to `dev`. |
 | `replay-proof.yml` | After each `Assemble battles` or `Tally votes` run that succeeds<br>each push to `dev`<br>daily at 05:11 UTC<br>manual | Runs `verify-replay` on the tip of `dev`. On a push that changes `arena/metrics.py`, `arena/assembler.py` or `arena/cli.py`, it skips, because the committed boards still come from the old logic. It warns when the proof counts no human vote. |
 | `pages.yml` | Push to `dev` that changes `frontend-static/**` or the workflow<br>after each `Assemble battles` or `Tally votes` run<br>manual | Builds the site with `npm run build`, runs an accessibility check that does not block, and deploys to Pages. The deploy job skips on a private repository. |
 | `publish-sample-sets.yml` | Weekly, Sunday 04:30 UTC<br>manual, with an optional dataset glob | Runs `python -m runner.publish_sample_set --upload --skip-existing`, which publishes `sample_sets/<ll_RR>.json` for each eval dataset with a `sample_policy`. Needs the `HF_TOKEN` secret. |

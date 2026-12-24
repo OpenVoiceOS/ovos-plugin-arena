@@ -30,7 +30,7 @@ uv pip install --prerelease=allow -e ".[test,audio,hf]"
 | Extra | Needed for |
 |---|---|
 | `test` | `pytest` and the libraries that the tests import |
-| `audio` | STT, wake word, TTS and VAD benchmarks (`soundfile`, `onnx-asr`, `scipy`, `av`, `speechonnxmetrics`) |
+| `audio` | the STT, wake word, TTS and VAD benchmarks (`soundfile`, `onnx-asr`, `scipy`, `av`, `speechonnxmetrics`), and the OVOS packages that the intent benchmarks use (`ovos-core`, `ovos-padatious`, `ovos-spec-tools`) |
 | `hf` | everything that talks to Hugging Face: `assemble`, `--upload` |
 | `lint` | `ruff` and `mypy` |
 

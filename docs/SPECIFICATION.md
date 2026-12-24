@@ -318,9 +318,9 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   both-wrong samples sort first, then one-wrong disagreements. Battle pools
   interleave competitor pairs so no pair dominates.
 - **R4, Deterministic and blind.** `battle_id` is a content hash of
-  (modality, dataset, lang, sample, sorted pair). A/B display order derives
+  (battle group, dataset, lang, sample, sorted pair). A/B display order derives
   from that hash, not from competitor names. Re-running `assemble` keeps
-  ids stable so open votes never dangle.
+  ids stable. A battle that leaves the capped pool takes no further votes.
 - **R5, ELO seeding.** Auto-battles derive an outcome from the reference
   metric (intent: exact match incl. OOD rejection. STT: lower WER) for every
   (sample, pair) with signal, replayed in deterministic order at **K/4**.
@@ -386,11 +386,14 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   (`utmos`, `utmos_judge`, `utmos_judge_revision`), scoring is not optional
   for a TTS run. `arena/metrics.py:score_tts` aggregates it into the `tts`
   benchmark board's primary metric (mean `utmos`, higher better,
-  `n_scored` reported). `arena/assembler.py:seed_elo` treats a
-  significantly-higher-UTMOS clip as an auto-battle win (§4 R5) under the
-  same significance gate (R5a) and per-pair weight cap (R5b) as every other
-  league. It also carries a bootstrap confidence interval (R11). Human votes refine the ladder from that seed: there
-  is no ground-truth reference that makes one synthesis "correct".
+  `n_scored` reported). `arena/assembler.py` (`seed_elo`) gives an
+  auto-battle win (§4 R5) to the clip with the higher composite seed score
+  (`arena.metrics.tts_seed_score`), or the higher UTMOS when neither row has a
+  CER. A fighter pair whose UTMOS intervals overlap on the dataset gives no
+  auto-battles (R5a), and the weight of each pair is capped (R5b). The primary
+  metric carries a bootstrap confidence interval (R11). Human votes refine the
+  ladder from that seed: there is no ground-truth reference that makes one
+  synthesis "correct".
 
 ## 5. Rating system
 
@@ -427,7 +430,9 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   `BenchmarkEntry` (§3, `benchmark-<league>-<dataset>-<lang>.json`) with scored
   rows carries a seeded bootstrap 95% CI
   (`arena/metrics.py:primary_metric_ci`). The false wake-up boards of
-  `ww_stream` are the exception: their entries carry no interval. The bootstrap
+  `ww_stream` are the exception: their entries carry no interval. A `ww_stream`
+  set that holds wake words resamples whole recordings
+  (`bootstrap_ww_stream_ci`). For the other leagues, the bootstrap
   is mean-of-indicator for accuracy and error-rate metrics, and a mean of the
   UTMOS values for TTS. For STT it is a ratio-of-summed-counts bootstrap
   (resampling `(errors, reference_words)` pairs, never per-utterance WER
@@ -578,8 +583,9 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   reads a pool, so a battle that later leaves the pool still replays. A vote
   whose fighter is not in the ELO seed of its ladder is discarded as
   `competitor_retired` (`arena/cli.py:replay_boards`). `vote-audit.json` lists
-  every discard. The replay is a pure function of the vote record, the seeds
-  and the voter age cache, so it stays deterministic and network-free (P5).
+  every discard except an invalid title and a repeat vote on the same battle.
+  The replay is a pure function of the vote record, the seeds and the voter
+  age cache, so it stays deterministic and network-free (P5).
   The public vote log (the GitHub issue) itself is never edited or deleted by
   this rule.
 - **R17, Streaming wake word is a separate board, not a compat shim.**
@@ -647,13 +653,15 @@ Voting options MUST include: candidate A, candidate B, tie, both-wrong.
   ("which plugin do you prefer?") cast by someone who tested the plugins out of
   band, no stimulus, identities shown. Both are pairwise human preferences and
   replay into the same (modality, lang) ELO. A free-form matchup is a
-  stimulus-less battle whose `battle_id` hashes `(group, "freeform", lang, A, B)`,
+  stimulus-less battle whose `battle_id` hashes
+  `(group, "freeform", lang, "freeform", A, B)`,
   so it reuses the battle pool, the one-vote-per-(author, pair) dedupe, and the
   ELO replay unchanged.
 - `tally` (CI, hourly) reads the `vote`-labelled issues
   (`vote|<battle_id>|<choice>` titles), records the ones that the vote record
   does not hold (R12), replays the whole record on top of the seed in
-  issue-number order, commits boards and closes the open issues it recorded.
+  issue-number order and closes the recorded issues that are still open, and
+  the workflow commits the boards.
 
 ## 6. Vote flow (end to end)
 
@@ -665,8 +673,10 @@ Voter opens battle page → picks A / B / Tie / Both wrong
 Hourly tally Action:
   record every issue not yet in votes.jsonl (title, author, moment,
     battle context) → replay the record onto the ELO seed
-  → write leaderboard-*.json → commit → Pages redeploys
-  → close newly recorded issues with a comment (label `processed`)
+  → write leaderboard-*.json
+  → comment on and close every recorded issue that is still open
+    (label `processed`)
+  → commit → Pages redeploys
 ```
 
 The vote log **is** the issue history, public, auditable, replayable.

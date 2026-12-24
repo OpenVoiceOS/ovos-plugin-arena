@@ -31,9 +31,10 @@ from the public record.
    The replay keeps one vote per author and battle, in issue-number order, and
    applies the [fraud rules](methodology.md#vote-fraud-and-dedup-resistance).
    It writes `leaderboard-<group>-<lang>.json`, `vote-audit.json` and
-   `patch-notes.json` under `frontend-static/public/data/`, and then
-   `index.json`. It commits and pushes to `dev` (`[skip ci]`). It comments on
-   each open recorded issue, adds the `processed` label and closes it.
+   `patch-notes.json` under `frontend-static/public/data/`. It comments on
+   each open recorded issue, adds the `processed` label and closes it. The
+   workflow then writes `index.json`, commits and pushes to `dev`
+   (`[skip ci]`).
 3. **Daily assemble.** `.github/workflows/assemble.yml` runs at 03:00 UTC, and
    on a manual dispatch with an optional `max_battles` (200 by default). One
    job per modality reads the published predictions and builds the battle
@@ -41,7 +42,9 @@ from the public record.
    that the registry does not produce, replays the vote record over the new
    seeds, exports the fighter list, the index and the evidence file, and makes
    one commit. A battle id is a hash of the battle group, dataset, language,
-   sample and fighter pair, so a new assemble run does not break an open vote.
+   sample and fighter pair, so it stays the same across assemble runs. The
+   pool is capped, so a run can leave a battle out. A vote on it that `tally`
+   has not recorded is then discarded as `battle_not_in_pool`.
 4. **Pages deploy.** `.github/workflows/pages.yml` starts when an assemble or
    tally run ends. It builds the site from the committed data and publishes it
    to GitHub Pages.
@@ -70,10 +73,10 @@ Every run that replays the record writes `vote-audit.json` again. It is not an
 append-only log. It holds:
 
 - `counted`: the number of votes that moved a rating.
-- `discarded`: every record with no weight, as `issue_number`, `author`,
-  `battle_id` and `reason`. The reasons are `daily_vote_cap_exceeded`,
-  `account_too_new`, `battle_not_in_pool`, `competitor_retired` and
-  `duplicate_record`.
+- `discarded`: every discard except an invalid title and a repeat vote on the
+  same battle, as `issue_number`, `author`, `battle_id` and `reason`. The
+  reasons are `daily_vote_cap_exceeded`, `account_too_new`,
+  `battle_not_in_pool`, `competitor_retired` and `duplicate_record`.
 - `downweighted`: every vote with a reduced weight (the one-sided voter rule,
   weight 0.5). These votes count.
 
@@ -199,15 +202,18 @@ A person decides whether to move a pin.
   battle pool when the tally first saw the issue. A browser tab that was open
   across an assemble run can hold such an id. Reload the site and vote again.
 - **A tally run is green and no leaderboard changed.** Read `discarded` in
-  `vote-audit.json`. If it has no entry for the vote, no new vote issue
-  arrived.
+  `vote-audit.json`, and the comment on the issue. An issue with an invalid
+  title and a repeat vote of the same voter on the same battle are not in
+  `discarded`. An open issue whose author's account age could not be fetched
+  waits for the next run.
 - **Two tally runs over the same record give different leaderboards.** This is
   a defect. Compare `vote-audit.json`, the `elo-seed-*.json` files and
   `voter-age-cache.json` of both runs, then read `replay_boards` in
   `arena/cli.py` and `arena/fraud.py`.
 - **Votes fail after an assemble run.** A battle id changes only when the
   sample or the fighter pair changes. Check whether a prediction file was
-  replaced with other samples.
+  replaced with other samples, or whether the capped pool left the battle
+  out.
 
 ---
 [← Runner](runner.md) · [Home](index.md) · [Specification →](SPECIFICATION.md)

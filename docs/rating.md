@@ -42,7 +42,9 @@ Every other league is its own group. Nine leagues thus make six battle
 groups.
 
 `arena.models.VOTELESS_MODALITIES` names the leagues that get boards but
-no battles. The set is empty, so every group gets battles and a ladder.
+no battles. The set is empty. The `ww_stream` group still gives no blind
+battle and no auto-battle, because no registered set of the league holds a
+wake word.
 
 ## Benchmark board
 
@@ -68,8 +70,10 @@ methods:
   (`bootstrap_ratio_ci`). This is an interval of the pooled WER. The board
   ranks on `wer_mean`, the mean of the per-row WER, so the interval does not
   bracket the ranked number exactly.
-- **None.** A `ww_stream` entry carries no interval. The false wake-up
-  recordings hold no wake word, so there is no miss rate to resample.
+- **Whole recordings.** A `ww_stream` set that holds wake words resamples
+  recordings, and gives an interval of the false reject rate at
+  `TARGET_FA_PER_HOUR` (`bootstrap_ww_stream_ci`). A false wake-up set holds
+  no wake word, so its entries carry no interval.
 
 `tied_with_leader` is true when the interval of an entry overlaps the
 interval of rank 1. Read those entries as tied with the leader.
@@ -96,9 +100,10 @@ shows. One pool exists per battle group, dataset and language:
 `arena.models.battle_id_for` makes the id: the first 16 hex characters of
 the SHA-256 of `group|dataset|lang|sample|low|high`, where `low` and `high`
 are the two competitor ids in sorted order. The id is the same on every
-run, so a vote stays valid. When the id as an integer is odd, the two
-candidates swap places. The A/B position thus comes from the hash and not
-from the names.
+run. The pool is capped, so a run can leave a battle out. A vote on it that
+`tally` has not recorded is then discarded as `battle_not_in_pool`. When the
+id as an integer is odd, the two candidates swap places. The A/B position
+thus comes from the hash and not from the names.
 
 The input rows of a pool pass three more filters in `arena.cli.cmd_assemble`:
 
@@ -189,8 +194,8 @@ The title is `vote|<battle_id>|<choice>`. The choice is `a`, `b`, `tie` or
 ### Fraud rules
 
 `replay_boards` applies these rules in this order. A rule never deletes a
-record. It sets a weight or a discard reason, and `vote-audit.json` lists
-every discard and every reduced weight.
+record. `vote-audit.json` lists every reduced weight and every discard except
+an invalid title and a repeat vote on the same battle.
 
 | Rule | Effect | Parameter | Where |
 |---|---|---|---|

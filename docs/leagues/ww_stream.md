@@ -78,8 +78,11 @@ interval.
 The league gives no auto-battles and no blind battles. An auto-battle needs
 a wake word onset that one fighter catches and the other misses, and the
 recordings hold none. Every row has the prediction `WW_STREAM`, and
-`assemble_battles` skips a pair of rows with equal predictions. The board is
-the only ranking.
+`assemble_battles` skips a pair of rows with equal predictions.
+
+For the ranked fighters of a board, `assemble` still writes a
+[free-form pool](../rating.md#human-battle-pool) and a ladder. Only a
+free-form vote can move that ladder.
 
 ## The site
 

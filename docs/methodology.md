@@ -342,7 +342,7 @@ being a column in the benchmark table.
   the same sample, the fighter with the better value of the metric wins. The
   significance gate does not apply to these ladders. The weight cap does.
   Voters vote on the league, not on one metric, so no vote enters these ladders.
-  With too few comparisons, the fighters stay tied at the anchor rating.
+  With no comparison, the fighters stay tied at the anchor rating.
 
 **Which metrics get a ladder.** Only metrics with a genuine per-row value, one
 number computed per sample, per competitor, so two competitors' rows on the
@@ -394,8 +394,9 @@ in `intent_zero_shot`.
 
 **Battle ids are scoped per battle group.** A battle's id is a content hash of
 `(battle_group, dataset, lang, sample, sorted(competitor_a, competitor_b))`, so an id
-minted in the intent group keeps resolving while both fighters are registered and still
-answer that sample — a fighter moving between intent leagues does not invalidate it.
+stays the same when a fighter moves between intent leagues. The pool is capped, so an
+assemble run can leave a battle out. A vote on it that `tally` has not recorded is then
+discarded as `battle_not_in_pool`.
 
 `tally` resolves a vote against the battles pool once, when it first records the issue
 (`arena/cli.py:ingest_vote_issues`). A battle id that is not in the pool at that moment is
@@ -403,7 +404,8 @@ recorded with the reason `battle_not_in_pool`. Otherwise the record keeps the fi
 dataset, language and sample of the battle. The replay reads that pair from the record and
 never reads the pool again, so a battle that later leaves the pool still replays. A vote
 whose fighter is not in the seed of its ladder is discarded as `competitor_retired`
-(`replay_boards`). Every discard is listed in `vote-audit.json`.
+(`replay_boards`). `vote-audit.json` lists every discard except an invalid title and a
+repeat vote on the same battle.
 
 The replay reads only committed files: the vote record, the seeds and the voter age cache.
 It is thus deterministic and uses no network (P5).
@@ -418,8 +420,10 @@ precision than the sample size supports.
 
 Every `BenchmarkEntry` with scored rows, except on a false wake-up board,
 carries a seeded bootstrap 95% CI
-(`arena/metrics.py:primary_metric_ci`, `BOOTSTRAP_ROUNDS = 1000`), using one of
-two strategies depending on what kind of number the metric is:
+(`arena/metrics.py:primary_metric_ci`, `BOOTSTRAP_ROUNDS = 1000`), using a strategy
+that depends on what kind of number the metric is. A `ww_stream` set that holds wake
+words resamples whole recordings (`bootstrap_ww_stream_ci`). The other metrics use one
+of these two:
 
 - **Mean of a per-row value** (intent `generalization_accuracy`, wake-word/VAD
   `error_rate`, TTS `utmos`), bootstrap the list of per-row values (0/1
@@ -474,9 +478,9 @@ every scored pair's weight and whether it sits at the cap.
 The vote log is public (§6: "the vote log **is** the issue history"), and a
 public, easy-to-participate voting mechanism is a predictable target for
 brigading and low-effort automated voting. `arena/fraud.py` applies a sequence of
-deterministic rules, none of which deletes anything: every rule records a `discarded_reason`
-or a reduced `weight` rather than silently dropping a vote, and the full audit trail
-is written to `vote-audit.json` alongside the leaderboards on every tally run.
+deterministic rules, none of which deletes anything. Every tally run writes
+`vote-audit.json` alongside the leaderboards. It lists every reduced weight and every
+discard except an invalid title and a repeat vote on the same battle.
 
 - **Recorded at ingest, never re-read.** The first time a `vote`-labelled issue is
   seen it is appended to `votes.jsonl`, together with the title as seen and the battle it
@@ -570,11 +574,14 @@ row.
 **What it feeds.** `arena/metrics.py:score_tts` aggregates per-row `utmos` into the `tts` benchmark board
 (mean, with the same seeded-bootstrap 95% CI every other board's primary metric
 gets, §4 R11). Rows a clip failed to score for are excluded from the mean, and
-the board still reports `n_scored` so a partial run does not read as a full one. `arena/assembler.py`
-feeds a significantly-higher-UTMOS clip into the same benchmark-seeded ELO
-machinery as every other league (§4 R5/R5a/R5b), significance-gated, per-pair
-weight capped, so a large synthetic benchmark run can never drown out a modest
-number of real human votes.
+the board still reports `n_scored` so a partial run does not read as a full one.
+
+`arena/assembler.py` (`seed_elo`) gives an auto-battle win to the clip with the
+higher composite seed score (`arena.metrics.tts_seed_score`), or the higher
+UTMOS when neither row has a CER. A fighter pair whose UTMOS intervals overlap
+on the dataset gives no auto-battles (R5a), and the weight of each pair is
+capped (R5b). A large synthetic benchmark thus cannot outweigh a modest number
+of human votes.
 
 **Known biases.** A MOS predictor is a trained model. Its training data does
 not cover every language, accent and recording condition alike.

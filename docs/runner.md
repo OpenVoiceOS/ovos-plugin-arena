@@ -274,8 +274,8 @@ sweep that gets interrupted (SIGTERM, a killed process) partway through,
 so each sweep re-derives the same breadth-first tiering the queue
 generator uses ("Generating a full-sweep queue", above) and works through
 the lowest-coverage fighters first. The presence signal comes from one HF
-listing per modality (`--no-seed` disables it. With no listing available,
-a sweep keeps its natural enumeration order).
+file listing per prediction repo (`--no-seed` disables it. With no listing
+available, a sweep keeps its natural enumeration order).
 
 A pair is marked complete (and skipped from then on) only when a batch
 returns fewer new rows than requested **and reports zero errors**. A short
@@ -333,9 +333,10 @@ Resume is layered, same as every other bench script:
   no recomputation.
 - **Cross-host**: the first time a pair is touched, if there's no local
   shard yet, autorun downloads the already-published HF shard first
-  (`predictions/<lang>/<competitor_id>.jsonl` in the dataset's
-  `predictions_hf` repo) so one host never redoes samples another host in
-  the fleet already published. Disable with `--no-seed`.
+  (`predictions/<lang>/<competitor_id>.jsonl` in
+  `<hf-owner>/ovos-<modality>-bench-<dataset_id>`, with `-` for each `_` of
+  the modality) so one host never redoes samples another host in the fleet
+  already published. Disable with `--no-seed`.
 - **Pair/fighter state**: `<output-dir>/autorun_state.json` records which
   pairs are already complete and which fighters are quarantined (with their
   retry timers, see below), so a restart doesn't have to re-stream an
@@ -383,8 +384,8 @@ Each run:
 
 1. enumerates every eligible `(fighter, dataset, lang)` pair (same
    eligibility rules as forever-mode), restricts the candidate list to the
-   lowest published-coverage tier (one HF listing per modality, same
-   presence signal as the queue generator and forever-mode's sweep
+   lowest published-coverage tier (one HF file listing per prediction repo,
+   the same presence signal as the queue generator and forever-mode's sweep
    ordering. `--no-seed` disables this and falls back to picking across
    every eligible pair), then **shuffles** what's left with a seeded RNG.
    `--seed` makes the shuffle (and so the pick) reproducible. Unset, it

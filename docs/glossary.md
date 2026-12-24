@@ -168,8 +168,10 @@ from more than one plugin version. `plugin_versions` lists them.
 **vote.** A GitHub issue with the title `vote|<battle_id>|<choice>` and the
 label `vote`. The choice is `a`, `b`, `tie` or `both_wrong`.
 
-**vote audit.** `vote-audit.json`: the count of counted votes, and every
-discarded or down-weighted vote with its reason.
+**vote audit.** `vote-audit.json`: the count of counted votes, the discarded
+votes with their reasons, and the down-weighted votes with their weights. It
+lists every discard except an invalid title and a repeat vote on the same
+battle.
 
 **vote record.** `votes.jsonl`: every vote issue as it was first seen, one
 line per issue. `tally` appends to it and never rewrites a line.

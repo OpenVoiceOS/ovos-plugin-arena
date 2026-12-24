@@ -28,8 +28,9 @@ fighter that fails the check writes no rows. The run ends with
 `fighter(s) skipped: plugin not installed`.
 
 To fix it, install the plugin into the same environment as the arena. The
-arena does not install plugins. The `audio` extra installs only the decode
-stack and the scoring models.
+arena does not install the plugins it measures, except the ones that an extra
+names. The `audio` extra holds `ovos-stt-plugin-onnx-asr` and
+`ovos-padatious`.
 
 ### The log says "plugin not found"
 
@@ -240,9 +241,10 @@ in `badges/intent/`.
 
 ### My vote was recorded but did not count
 
-The `tally` workflow closes each vote issue with a comment. A vote that did
-not count names its reason in the comment and in `vote-audit.json`
-(`discarded`):
+The `tally` workflow closes each vote issue with a comment. The comment tells
+why a vote did not count. `vote-audit.json` (`discarded`) lists each discard
+with one of these reasons. It does not list an invalid title or a repeat vote
+on the same battle.
 
 | Reason | Rule |
 |---|---|

@@ -203,9 +203,11 @@ leagues share one battle group.
 
 **Fetch.** It downloads only `predictions/**/*.jsonl` of each repo at the
 resolved commit. A repo that does not exist yet holds no data, and the run
-goes on. A gated repo, a private repo or a pinned revision that does not
-exist stops that source with an error. A transient failure, such as a rate
-limit, gets two retries, after 5 and 15 seconds.
+goes on. A gated repo, a request that the Hub refuses with HTTP 403, or a
+pinned revision that does not exist stops that source with an error. For a
+request with no token, the Hub reports a private repo as missing, so the run
+treats it as a repo with no data. A transient failure, such as a rate limit,
+gets two retries, after 5 and 15 seconds.
 
 **Language.** For a dataset with one language, it loads
 `predictions/<lang>/` and the flat legacy files. Rows that another run

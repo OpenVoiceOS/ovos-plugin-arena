@@ -336,12 +336,18 @@ dataset. Then:
    pools against every other fighter of the same battle group and language.
 2. `pages.yml` builds the site from the new data and deploys it. The fighter
    gets a card at `/fighter/<competitor_id>` and an entry on the benchmark
-   board. It gets an ELO rating once its auto-battles seed one.
+   board. It enters the ELO ladder of its battle group and language, and
+   auto-battles move its rating.
 3. Each `tally` run writes its [rank badge](leagues.md#rank-badges).
 
-A fighter needs no human vote to appear on a benchmark board. To get an ELO
-rating, it needs at least one auto-battle against another fighter of the same
-battle group and language (§4 R5, [SPECIFICATION.md](SPECIFICATION.md)).
+A fighter needs no human vote to appear on a benchmark board or on an ELO
+ladder. To enter the ladder, its rows must pass the
+[pool filters](rating.md#human-battle-pool). A fighter with no battle has a
+sequential ELO of 1200. Its Bradley-Terry rating
+ranks the ladder, and that rating can differ from 1200, because the scale
+centres on the mean of the ladder ([Rating](rating.md#bradley-terry-rating)).
+Auto-battles and human votes move both ratings (§4 R5,
+[SPECIFICATION.md](SPECIFICATION.md)).
 
 ## 5. Add an STT dataset from FLEURS
 
