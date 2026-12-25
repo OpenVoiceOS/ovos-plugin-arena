@@ -1,5 +1,13 @@
 # Prediction datasets
 
+<!-- agent-hint
+covers: the prediction repos, their files, the row fields, revisions, filters and how to read rows
+source: arena/models.py, arena/predictions.py, arena/metrics.py, registry/loaders.py, runner/dataset_cards.py
+generated: no
+verify: python3 docs/check_examples.py
+see: benchmarks.md, rating.md
+-->
+
 Every number on a benchmark board comes from prediction rows. A prediction row
 is one answer of one fighter to one sample. The arena keeps the rows in public
 Hugging Face dataset repos, never in this repository. Anybody can download
@@ -47,7 +55,7 @@ set. Two test sets that share one training set each have their own repos.
 |---|---|---|
 | `README.md` | The dataset card. It declares one split per language and names the funder. A repo with manifests and no card gets a card that describes the manifests. | the benchmark upload, `python -m runner.publish_sample_set` |
 | `predictions/<lang>/<competitor_id>.jsonl` | Every row of one fighter in one language. | the benchmark upload, the fleet runner, the queue daemon |
-| `audio/<lang>/<competitor_id>/<text>.wav` | TTS only: the clip a fighter synthesised for a prompt. | the TTS benchmark upload |
+| `audio/<lang>/<competitor_id>/<hash>.wav` | TTS only: the clip a fighter synthesised for a prompt. `<hash>` is the first 16 hex digits of the SHA-1 of the prompt text. | the TTS benchmark upload |
 | `sample_sets/<lang>.json` | The sample ids a capped dataset scores. The hyphen in `<lang>` becomes an underscore, for example `sample_sets/en_US.json`. | `python -m runner.publish_sample_set` |
 
 The card declares a split per language. The split name is the language tag
@@ -63,14 +71,24 @@ at the repo root is not a prediction file for the assembler.
 
 ### How a file grows
 
-A benchmark run writes rows to a local file first:
+A benchmark run writes rows to a local file first. An audio run writes
 `<output-dir>/<dataset_id>/<league>/predictions/<lang>/<competitor_id>.jsonl`.
-The default `--output-dir` is `predictions`. A second run skips every sample
-id that the file already holds, so a run can stop and start again.
+An intent run writes
+`<output-dir>/<dataset_id>/<store>/<lang>/<competitor_id>.jsonl`, where
+`<store>` is `intent_template`, `intent_keyword` or `intent`. The default
+`--output-dir` is `predictions`. A second run skips every sample id that the
+file already holds, so a run can stop and start again.
 
-An upload sends the whole local file to the same path in the repo, and the
-new file replaces the old one. The local file is the source of truth, so the
-remote file is always a superset of the previous upload.
+An upload sends the whole local file to
+`predictions/<lang>/<competitor_id>.jsonl` in the repo, and the new file
+replaces the old one. The local file is the source of truth. A benchmark script
+does not merge the published rows first. An upload from an empty output folder
+thus replaces the published rows of a fighter and language with the rows of
+that run only. To add rows to a published fighter, download its published file
+into the output folder before the run
+([Benchmarks](benchmarks.md#upload-from-a-script)). The fleet runner starts
+from the published file when the output folder holds none, unless you give
+`--no-seed`.
 
 When the registry pins a dataset to a commit, the runner first removes rows
 of any other revision from the local file
@@ -95,7 +113,7 @@ not define into `extras`.
 | `plugin_id` | string | The `plugin` of the fighter. An intent fusion writes `ensemble`. |
 | `modality` | string | The league the row is scored in. A streaming row of a `wake_word` fighter writes `ww_stream`. |
 | `schema_version` | integer | 2 for a row in this shape. A legacy STT row gets 1 when the loader converts it. |
-| `plugin_version` | string | `<distribution>==<version>` of the plugin that ran. An intent row joins one entry per engine with `;`, plus `<model>@<commit>` for a pretrained model. |
+| `plugin_version` | string | `<distribution>==<version>` of the plugin that ran. An intent row uses `<plugin id>==<version>`, joins one entry per engine with `;`, and adds `<model>@<commit>` for a pretrained model. |
 | `runner_version` | string | `ovos-plugin-arena==<version>`. |
 | `created_at` | string | UTC time of the answer, ISO 8601. |
 | `dataset_revision` | string | The commit sha of the source dataset that the run read. |
@@ -107,7 +125,7 @@ not define into `extras`.
 | `hw` | object | The machine: `host_class`, `cpu_model`, `threads`, `accelerator`, `hostname`. |
 | `extras` | object | League fields that the model does not define. |
 
-Old rows can lack the newer fields. Every field except `competitor_id`,
+A row can lack some of these fields. Every field except `competitor_id`,
 `sample_id`, `dataset_id`, `lang` and `plugin_id` has a default.
 
 ### Fields per league
@@ -127,19 +145,22 @@ Old rows can lack the newer fields. Every field except `competitor_id`,
 
 ### Sample ids
 
-A sample id must be the same for every fighter. The runners derive it from the
-source, never from the fighter:
+A sample id must be the same for every fighter. The benchmark runners derive
+it from the source, never from the fighter:
 
 - Intent and TTS: `<lang>/<index>`, with the index as five digits, for example
   `en-US/00042`. The index is the position of the row in the source.
 - Wake word clip sets: the path of the clip in the source repo. A clip from a
   pooled negative set has the prefix `<dataset_id>/`.
-- Parquet audio corpora: the id column when the dataset names one, else the
-  file name of the audio, else `sample_<index>` with six digits.
+- Parquet audio corpora: the file name of the audio, else `sample_<index>`
+  with six digits.
+
+The queue daemon uses another form, `<index>_<name>`, so its ids do not match
+the ids of the benchmark runners ([Runner](runner.md#the-queue-daemon)).
 
 ### Legacy STT rows
 
-Some `ovos-stt-bench-*` repos hold rows in an older column layout with
+Some `ovos-stt-bench-*` repos hold rows in the `STTRow` column layout, with
 `dataset_entry_id` and `plugin_name`. The loader converts each one
 (`arena.legacy_schema.STTRow`). It maps `plugin_name` to a fighter through the
 registry `alias` list. When no fighter matches, the file name gives the
@@ -182,9 +203,11 @@ leagues share one battle group.
 
 **Fetch.** It downloads only `predictions/**/*.jsonl` of each repo at the
 resolved commit. A repo that does not exist yet holds no data, and the run
-goes on. A gated repo, a private repo or a pinned revision that no longer
-exists stops that source with an error. A transient failure, such as a rate
-limit, gets two retries, after 5 and 15 seconds.
+goes on. A gated repo, a request that the Hub refuses with HTTP 403, or a
+pinned revision that does not exist stops that source with an error. For a
+request with no token, the Hub reports a private repo as missing, so the run
+treats it as a repo with no data. A transient failure, such as a rate limit,
+gets two retries, after 5 and 15 seconds.
 
 **Language.** For a dataset with one language, it loads
 `predictions/<lang>/` and the flat legacy files. Rows that another run

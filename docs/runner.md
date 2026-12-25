@@ -1,128 +1,82 @@
 # Prediction runners
 
-This page covers two runners. The **queue daemon** (`python -m runner`) is an
-offline batch job that makes STT transcriptions for the (plugin × dataset)
-jobs of `runner/queue.yaml` and appends them to a Hugging Face benchmark
-dataset. It runs as a long-lived process on a runner host, works through the
-job queue and sleeps between cycles. The **fleet runner**
-(`python -m runner.autorun`, [below](#autonomous-mode-fleet-wide-registry-driven))
-reads the registry instead of a queue file and covers the STT, wake word, TTS
-and VAD leagues.
+<!-- agent-hint
+covers: the STT queue daemon, the sample policy and its manifests, the queue generator and the fleet runner
+source: runner/daemon.py, runner/plugin_runner.py, runner/queue_config.py, runner/publish.py, runner/queue_tools.py, runner/publish_sample_set.py, runner/autorun.py
+generated: no
+verify: python3 docs/check_examples.py
+see: benchmarks.md, predictions.md
+-->
+
+This page covers two runners.
+
+- The **queue daemon** (`python -m runner`) transcribes the (plugin, dataset)
+  jobs of a queue file, one job at a time, and uploads the rows. It runs STT
+  jobs only. It works through the queue, sleeps and starts again.
+- The **fleet runner** (`python -m runner.autorun`,
+  [below](#autonomous-mode-fleet-wide-registry-driven)) reads the registry in
+  place of a queue file. It covers the STT, wake word, TTS and VAD leagues.
 
 ---
 
-## Row schema
+## The queue daemon
 
-Each row written to the JSONL output and uploaded to HF is the canonical
-arena §3.2 contract (`docs/SPECIFICATION.md`) directly, the runner has no
-registry dependency by design (it can run standalone on a plugin-execution
-box), so it never resolves `competitor_id`. `arena.predictions` re-keys
-`plugin_id` to a `competitor_id` at load time via
-`registry.loaders.get_competitor_by_alias` (§4 A2 schema convergence).
+### Install and start
 
-| column | type | notes |
+Run the daemon from a clone of the repository. Install the arena, `pyyaml` and
+each STT plugin that the queue names. The `audio` extra holds
+`ovos-stt-plugin-onnx-asr`:
+
+```bash
+uv venv
+source .venv/bin/activate
+uv pip install --prerelease=allow -e ".[hf,audio]" pyyaml
+```
+
+`--prerelease=allow` is necessary because some dependencies are pinned to
+prerelease versions.
+
+```bash
+export HF_TOKEN=<a token with write access to the prediction repos>
+python -m runner --queue /path/to/queue.yaml --base-dir /path/to/workdir
+```
+
+| Flag | Default | Meaning |
 |---|---|---|
-| `sample_id` | str | stable filename within source corpus (was `dataset_entry_id`) |
-| `plugin_id` | str | OPM entry-point name (was `plugin_name`) |
-| `extras.model_id` | str | composite `plugin/model[/cfghash]` |
-| `prediction` | str | STT output (was `prediction_transcript`) |
-| `reference_text` | str | ground truth (was `transcript`) |
-| `confidence` | float | 0.0–1.0 (was `prediction_confidence`) |
-| `modality` | str | always `"stt"` (was `prediction_type: "STT"`) |
-| `dataset_id` | str | source corpus + split path |
-| `lang` | str | BCP-47 |
+| `--queue` | `runner/queue.yaml` | The queue file. |
+| `--base-dir` | `/tmp/arena-runner` | The folder for manifests, output and `runner.log`. |
+| `--timeout` | 60 | Seconds per sample. A sample that passes it is marked done and gets no row. |
+| `--sleep` | 300 | Seconds between two passes over the queue. |
+| `--ort-threads` | 1 | ORT and BLAS threads. |
+| `--max-workers` | 12 | Accepted and ignored: jobs run one after the other. |
+| `--no-publish` | off | Write local files only. |
 
-Already-published data in the old column layout (`dataset_entry_id` /
-`plugin_name` / `prediction_transcript` / `transcript` /
-`prediction_confidence` / `prediction_type`) is still readable.
-`runner/schema.py:STTRow` is kept as a read-compat shim, and
-`arena.predictions.parse_row` detects and converts that shape
-automatically, tagging the resulting row `schema_version: 1` for
-provenance. New runs never construct an `STTRow`.
+The daemon reads the queue file again when its modification time changes.
 
----
+### Jobs
 
-## Sampling policy
+A job names a registry fighter and a registry dataset:
 
-How many rows a sweep draws per (dataset, language) is a registry decision,
-not an operator one. A dataset's `sample_policy` (`max_samples`, `seed`) in
-its `registry/datasets/<modality>/<id>.json` entry caps the row count and
-pins a deterministic subset — the corpus rows are shuffled with that seed and
-truncated to `max_samples`, so every fighter and every run draw the exact
-same rows for that dataset. Large corpora that would otherwise stream
-whole-corpus sweeps (VoxPopuli, MLS, Speech-MASSIVE, and the pooled
-`ml_spoken_words` wake-word negatives) carry a policy; small curated eval
-sets are left uncapped and stream in full.
-
-The `--max-samples` CLI flag still exists for smoke runs. The effective cap
-is always the SMALLER of the CLI value and the dataset's policy cap: an
-operator cap smaller than the policy shrinks a run for a smoke test; an
-operator cap larger than the policy (or the default of 0, meaning
-unbounded) is clamped down to the policy's cap and logged, never allowed to
-stream past it. Without a `sample_policy`, a dataset keeps the old
-behaviour — `--max-samples`, if given, takes the first rows in corpus order.
-
-### Publishing sample-set manifests
-
-A `sample_policy` fixes WHICH rows a sweep draws, but a sweep run doesn't by
-itself record which rows those were, and a benchmark board scores each
-fighter over its own rows. Without a shared record of the selected subset,
-two fighters swept at different times — one before the policy existed, one
-against it, one against a smaller ad hoc `--max-samples` — end up ranked
-together over different sample populations. `runner/publish_sample_set.py`
-closes that gap: it recomputes a dataset's policy-selected sample ids
-directly from the source corpus (no audio decoding, just the id-bearing
-columns) and publishes them as `sample_sets/<ll_RR>.json` inside the
-dataset's predictions repo, right next to `predictions/<lang>/*.jsonl`.
-A wake-word clip set has no parquet rows: its manifest is the clip
-selection the sweep draws, read from the repo file listings and the pooled
-negatives' parquet rows, with `max_samples` as the depth of each class.
-
-```bash
-python -m runner.publish_sample_set --upload
+```yaml
+jobs:
+  - competitor: onnx-asr-citrinet-512-pt
+    dataset_ref: minds14-pt-PT
+    lang: pt-PT
+    hf_output_dataset: OpenVoiceOS/ovos-stt-bench-minds14-pt-PT
+    max_samples: 0
 ```
 
-runs every `role: eval` dataset that declares a `sample_policy`; scope it
-with `--modality` or a `--dataset` glob for a subset, or drop `--upload`
-(the default) to print row counts without touching HF.
-`.github/workflows/publish-sample-sets.yml` runs this weekly (with
-`--upload --skip-existing`) and also on demand via `workflow_dispatch`,
-which accepts the same dataset glob as an input — a run's step summary
-lists the per-dataset row counts it published.
-`arena.cli assemble`
-downloads each dataset's manifest automatically when one exists and
-restricts every fighter's rows — and battle/ELO assembly — to it before
-scoring, so board rankings are always over a comparable sample set. A
-fighter whose rows cover less than 90% of the manifest is marked unranked
-rather than silently scored on a smaller population.
+`max_samples: 0` means every sample. After a job, the daemon uploads the whole
+local file to `predictions/<lang>/<competitor_id>.jsonl` of
+`hf_output_dataset`, and replaces the file there.
 
-Manifests are cheap to regenerate: if a dataset's `sample_policy` changes
-(a different cap or seed), republishing its manifest is enough — the next
-`assemble` run picks up the new ids and re-filters/re-scores every board
-automatically, no resweep required, no runner changes needed.
+> [!WARNING]
+> The daemon builds `sample_id` differently from the benchmark scripts. A
+> daemon upload of a fighter replaces the rows that a benchmark script
+> published for the same fighter and language.
 
-The run is resumable and bounded, since a single wedged source corpus
-otherwise takes the whole thing down: each dataset's work (revision
-resolution, corpus listing, download, manifest upload) runs under a
-per-dataset wall-clock budget (`--timeout-secs`, default 15 minutes) — a
-dataset that hangs past it is logged and skipped rather than blocking every
-dataset queued behind it, and every timeout/failure is listed at the end.
-`--skip-existing` makes a restart cheap after that: it checks whether a
-dataset's manifest is already published under the SAME policy (same seed
-and cap) before recomputing anything, so rerunning
-
-```bash
-python -m runner.publish_sample_set --upload --skip-existing
-```
-
-after a partial run only redoes the datasets that didn't finish, not the
-ones already published.
-
----
-
-## Adding jobs
-
-Edit `runner/queue.yaml`. Each job entry looks like:
+A job can also give the plugin and the dataset inline, as the jobs of the
+shipped `runner/queue.yaml` do:
 
 ```yaml
 jobs:
@@ -132,147 +86,40 @@ jobs:
       lang: pt-PT
       extra_config:
         compute_type: int8
-        cpu_threads: 1
-        beam_size: 3
-
     dataset:
       hf_repo: PolyAI/minds14
       subset: pt-PT
       split: train
       ground_truth_key: transcription
-      max_samples: 0             # 0 = all; positive integer for a capped run
-
+      max_samples: 200
     hf_output_dataset: OpenVoiceOS/ovos-stt-bench-pt-PT
 ```
 
-The daemon reloads the queue file on the next cycle whenever its mtime changes, no restart needed.
+An inline job uploads its rows as new files at the root of the repo, named
+`stt_<lang>_<plugin>_<model>_v2_<n>.jsonl`. `assemble` reads only the
+`predictions/` layout, so these files reach no board. Use a job that names a
+fighter for a board.
 
----
+### Row schema
 
-## Generating a full-sweep queue
+The daemon writes the prediction row of [Predictions](predictions.md). Its
+rows carry `sample_id`, `dataset_id`, `lang`, `plugin_id`, `modality`,
+`prediction`, `reference_text`, `confidence`, the performance columns and
+`extras.model_id`. A job that names a fighter also writes `competitor_id`. For
+a row with no `competitor_id`, `arena.predictions` finds the fighter by the
+`alias` field (`registry.loaders.get_competitor_by_alias`).
 
-`runner/queue_tools.py` diffs the declarative registry (every competitor ×
-every compatible `role: eval` dataset, per modality) against what is
-actually published on HuggingFace, and prints `queue.yaml`-shaped job
-entries for pairs that are missing or incomplete. It never writes
-`runner/queue.yaml` itself and never runs a benchmark. Review its output
-and paste in the entries you want.
+`arena.predictions.parse_row` also reads the `STTRow` column layout
+(`runner/schema.py`), and tags such a row `schema_version: 1`.
 
-"Missing or incomplete" means one of three things: no
-`predictions/<competitor_id>.jsonl` file in the dataset's `predictions_hf`
-repo, a 0-byte file, or fewer rows than `--min-rows`
-(default 1). Dataset size is not tracked in the registry, so this is a
-heuristic, not an exact "smaller than the corpus" check. A fighter with an
-empty `langs` list is treated as compatible with every dataset language.
-
-```bash
-# Human-readable table of what's missing, no downloads beyond file listings
-python -m runner.queue_tools --dry-run --modality stt
-
-# Full sweep across all modalities, skip per-file row counting (listing only)
-python -m runner.queue_tools --no-row-check --out /tmp/sweep-queue.yaml
-
-# One modality, default row-count check (downloads only files that exist
-# and are non-empty, to count rows — never a full snapshot_download)
-python -m runner.queue_tools --modality wake_word > /tmp/ww-queue.yaml
-```
-
-Entries are ordered breadth-first across fighters, not fighter-major: every
-fighter gets its first missing (dataset, lang) pair before any fighter gets
-a second, then a second before any third, and so on. Each fighter's own
-missing pairs are tiered by how many (dataset, lang) pairs it already has
-published — a fighter still at zero predictions is always scheduled ahead
-of a fighter with one or more already done. Without this, a fighter
-compatible with many datasets fills the front of the queue with its own
-entries while a fighter compatible with only one or two sits at the back,
-and a sweep run that doesn't drain the whole queue leaves most fighters at
-zero predictions.
-
-Within a tier, entries are ordered cheapest-engine-first (a static weight
-heuristic, e.g. `vosk`/`webrtc` before `whisper`/cloud STT), and among
-equally-cheap entries the dataset with the most fighters already present is
-preferred, so a fresh prediction lands on a dataset that already has other
-competitors on it — pairing up into a battle right away — instead of a
-dataset nobody else has touched yet.
-
-The cheap-first weight is matched against the competitor id AFTER
-stripping its engine-wrapper prefix (derived from the registry `plugin`
-field, e.g. `onnx-asr` out of `ovos-stt-plugin-onnx-asr`), so a big model
-family riding a generally-cheap wrapper — `onnx-asr-parakeet-tdt-11b`,
-`onnx-asr-cohere-transcribe-2b` — is weighted by the model, not by the
-wrapper it happens to load through.
-
-This breadth-first policy is not unique to the queue generator: the fleet
-daemon (`runner.autorun`, below) reorders its own eligible-pair list the
-same way every sweep, and a `--one-shot` run restricts its random
-draw to the lowest-coverage tier before picking — see their own sections
-for how each applies it.
-
-Emitted jobs use the registry-referenced job shape:
-
-```yaml
-jobs:
-  - competitor: vosk-pt
-    dataset_ref: minds14-pt-PT
-    hf_output_dataset: OpenVoiceOS/ovos-stt-bench-minds14-pt-PT
-    max_samples: 0
-```
-
----
-
-## Deploy on a runner host
-
-Copy the runner code from a checkout of this repository to the host:
+### Monitor
 
 ```bash
-scp -r runner <user>@<runner-host>:~/arena-runner/runner
-```
-
-Set up the host once:
-
-```bash
-python3.14 -m venv ~/venvs/arena-runner
-~/venvs/arena-runner/bin/pip install \
-    ovos-stt-plugin-fasterwhisper \
-    ovos-stt-plugin-vosk \
-    datasets huggingface_hub pyyaml
-```
-
-Start the daemon detached in tmux:
-
-```bash
-ssh <user>@<runner-host>
-tmux new -s arena-runner
-cd ~/arena-runner
-nice -n 15 ~/venvs/arena-runner/bin/python3.14 -m runner \
-    --queue runner/queue.yaml \
-    --base-dir ~/arena-runner \
-    --max-workers 4 \
-    --ort-threads 1 \
-    --timeout 60 \
-    --sleep 300
-# Ctrl-B D to detach
-```
-
-The runner writes logs to `~/arena-runner/runner.log` on the host.
-
----
-
-## Monitor the runner
-
-Run these on the runner host:
-
-```bash
-# Tail the log in real time
-tail -f ~/arena-runner/runner.log
-
-# Count rows written in current output files
-wc -l ~/arena-runner/output/*.jsonl
-
-# Check manifest state (how many samples done per job)
+tail -f /path/to/workdir/runner.log
+wc -l /path/to/workdir/output/*.jsonl
 python3 -c "
 import json, pathlib
-for p in (pathlib.Path.home() / 'arena-runner').glob('manifest_*.json'):
+for p in pathlib.Path('/path/to/workdir').glob('manifest_*.json'):
     d = json.loads(p.read_text())
     print(len(d['done_ids']), d['job_key'])
 "
@@ -280,59 +127,101 @@ for p in (pathlib.Path.home() / 'arena-runner').glob('manifest_*.json'):
 
 ---
 
-## HuggingFace publish
+## Sampling policy
 
-After each job cycle completes the runner automatically uploads the output
-JSONL as new shards to `hf_output_dataset` using the `HF_TOKEN` environment
-variable. The shard naming convention mirrors the existing dataset files:
-`stt_<lang>_<plugin>_<n>.jsonl`.
+The registry decides how many rows a run draws per dataset and language. The
+`sample_policy` (`max_samples`, `seed`) of a dataset file caps the row count
+and pins a fixed subset. On a parquet corpus, the rows are shuffled with that
+seed and cut to `max_samples`. On a wake word clip set, the cap applies to each
+class. The positives and the listed negatives are picked at even steps through
+the sorted file listing. The clips of a pooled spoken-word set are a seeded
+shuffle of that set. Every fighter and every run thus draw the same rows. Large
+corpora and the wake word clip sets carry a policy. A dataset without one is
+read in full. [Datasets](datasets.md) shows the policy of every set.
 
-To disable auto-publish (write JSONL only):
+For a smoke run, `--max-samples` of a benchmark script can make the cap
+smaller. A larger value is cut to the policy cap.
+
+### Publishing sample-set manifests
+
+A `sample_policy` fixes which rows a run draws, and a board scores each
+fighter over its own rows. Rows made with different caps would rank fighters
+over different samples. `runner/publish_sample_set.py` prevents that: it
+computes the selected sample ids from the source corpus and publishes them as
+`sample_sets/<ll_RR>.json` in the prediction repo of the dataset. For a wake
+word clip set, the manifest is the clip selection of a run, and `max_samples`
+is the depth of each class.
 
 ```bash
-python3.14 -m runner --no-publish ...
+python -m runner.publish_sample_set --upload
 ```
 
-To publish an output file by hand:
+This runs every `role: eval` dataset with a `sample_policy`. `--modality` or a
+`--dataset` glob selects a subset. Without `--upload`, it prints row counts
+and writes nothing to Hugging Face.
+`.github/workflows/publish-sample-sets.yml` runs it weekly with
+`--upload --skip-existing`, and on request.
 
-```bash
-python3 - <<'EOF'
-from pathlib import Path
-from runner.publish import publish_output
-publish_output(
-    output_file=Path.home() / "arena-runner/output/stt_pt-PT_ovos_stt_plugin_fasterwhisper_small.jsonl",
-    hf_repo="OpenVoiceOS/ovos-stt-bench-pt-PT",
-)
-EOF
-```
+`arena.cli assemble` downloads the manifest of a dataset when one exists, and
+limits the rows of every fighter, and the battles and ELO seed, to it. A
+fighter whose rows cover less than 90% of the manifest is unranked. After a
+change of a `sample_policy`, publish the manifest again. The next `assemble`
+run uses the new ids.
+
+Each dataset runs under its own time limit (`--timeout-secs`, default 15
+minutes). A dataset that passes it is logged and skipped, and the run lists
+every failure at the end. `--skip-existing` skips a dataset whose published
+manifest has the same seed and cap.
 
 ---
 
-## Plugins on the queue daemon host
+## Generating a full-sweep queue
 
-| plugin | model | py3.14 status |
-|---|---|---|
-| `ovos-stt-plugin-fasterwhisper` | `small`, `base` | installed, working |
-| `ovos-stt-plugin-vosk` | `vosk-model-small-pt-0.3` | installed, working |
-| `ovos-stt-plugin-citrinet` | — | **skipped**, nemo deps do not build on py3.14 |
-| `ovos-stt-plugin-whisper` | — | skipped, already covered by existing dataset |
+`runner/queue_tools.py` compares the registry (every fighter with every
+compatible `role: eval` dataset) with the files on Hugging Face, and prints
+queue jobs for the pairs that are missing or too short. It does not write
+`runner/queue.yaml` and runs no benchmark.
+
+A pair is missing when `predictions/<lang>/<competitor_id>.jsonl` does not
+exist in the `predictions_hf` repo of the dataset, is empty, or has fewer rows
+than `--min-rows` (default 1). The registry holds no dataset size, so this is
+not a completeness check. A fighter with an empty `langs` list is compatible
+with every language.
+
+The tool can print jobs for wake word, TTS and VAD too, but the queue daemon
+runs STT jobs only. Use `--modality stt` for the daemon:
+
+```bash
+# table of the missing pairs
+python -m runner.queue_tools --dry-run --modality stt
+
+# the queue file
+python -m runner.queue_tools --modality stt --out /tmp/sweep-queue.yaml
+```
+
+The jobs are in breadth-first order: every fighter gets its first missing pair
+before any fighter gets a second, and a fighter with fewer published pairs
+goes first. Within a tier, engines with a low static weight go first (for
+example `vosk` before `whisper`), and then datasets that already have more
+fighters, so that a new row can make a battle. The weight is matched against
+the fighter id without the engine prefix, so a large model in a light engine
+is weighted by the model.
 
 ---
 
 ## Autonomous mode (fleet-wide, registry-driven)
 
-`runner.autorun` runs forever across the STT / wake-word / TTS / VAD boards
-(the ones backed by `runner.media_bench`, not the standalone STT queue
-daemon above). It does not need a curated queue file: each sweep it
+`runner.autorun` runs until you stop it, across the STT, wake word, TTS and
+VAD boards (the ones of `runner.media_bench`). It does not need a curated queue file: each sweep it
 re-reads the registry, works out every eligible `(fighter, dataset, lang)`
-pair, and round-robins across them — 10 new samples per pair, then the next
+pair, and round-robins across them: 10 new samples per pair, then the next
 pair, forever. Add a fighter or dataset json to the registry and it joins
 the rotation on the next sweep, no restart needed.
 
 **Not covered**: the intent leagues and the `ww_stream` league. The intent
 leagues run through the separate `runner.intent_bench` train and eval flow,
 which has another row shape. `ww_stream` rows come from
-`benchmarks/ww_stream.py` or the wake word notebook. Neither is in this
+`benchmarks/ww_stream.py`. Neither is in this
 scheduler's modality list (`stt`, `wake_word`, `tts`, `vad`).
 
 Start one instance per host. Pick the flags for that host's class:
@@ -367,10 +256,10 @@ enumerates them by name; or the string matches a small hardcoded list of
 known heavy engine families (`speech-llm`, `whisper-large`, `canary`) for
 names that don't carry an explicit param count (`whisper-large-v3-turbo`).
 This is pattern-matching over a string, not a lookup against real model
-metadata — it can misclassify a fighter whose name doesn't follow either
+metadata. It can misclassify a fighter whose name doesn't follow either
 convention. To make that visible instead of silent, autorun logs every
 distinct fighter's classification once at startup
-(`classified <id> as heavy|light (registry size=...)`) — check that log on
+(`classified <id> as heavy|light (registry size=...)`). Check that log on
 a new host before trusting the `--heavy`/`--light` split, and fix a wrong
 classification by setting the registry `size` field or filtering the
 fighter explicitly with `--include`/`--exclude`.
@@ -378,15 +267,15 @@ fighter explicitly with `--include`/`--exclude`.
 ### Round-robin, not drain-to-completion
 
 Every pair gets one `--batch`-sized turn per sweep, then autorun moves to
-the next pair — a slow fighter against a huge dataset never blocks the rest
+the next pair. A slow fighter against a huge dataset never blocks the rest
 from making progress. Round-robin alone guarantees every eligible pair
 gets a turn each full sweep, but WHICH pair goes first still matters for a
-sweep that gets interrupted (SIGTERM, a killed process) partway through —
+sweep that gets interrupted (SIGTERM, a killed process) partway through,
 so each sweep re-derives the same breadth-first tiering the queue
 generator uses ("Generating a full-sweep queue", above) and works through
 the lowest-coverage fighters first. The presence signal comes from one HF
-listing per modality (`--no-seed` disables it — with no listing available,
-a sweep just keeps its natural enumeration order instead).
+file listing per prediction repo (`--no-seed` disables it. With no listing
+available, a sweep keeps its natural enumeration order).
 
 A pair is marked complete (and skipped from then on) only when a batch
 returns fewer new rows than requested **and reports zero errors**. A short
@@ -403,8 +292,8 @@ as done.
 
 ### Batch isolation and the load timeout
 
-Each pair's batch — including the model load that happens the first time a
-fighter is touched in that turn — runs in its own child process rather than
+Each pair's batch, with the model load of the first time a
+fighter is touched in that turn, runs in its own child process rather than
 inside the long-lived autorun daemon. A slow or leaking model load
 (onnxruntime, torch) is scoped to that one child: it never accumulates
 memory across sweeps or leaves the daemon holding stale model state, and a
@@ -413,8 +302,8 @@ release everything it allocated.
 
 The parent bounds how long it waits on a batch's child: past `--load-timeout`
 (default 20 minutes) beyond any deadline slack already in play, the child is
-treated as wedged — typically stuck inside the model load itself, which has
-no timeout of its own — and killed. A batch whose child times out, or whose
+treated as wedged and killed. It is typically stuck inside the model load,
+which has no timeout of its own. A batch whose child times out, or whose
 child process exits with an error, quarantines the fighter the same way any
 other hard failure does (see below), so one bad load can't hang the fleet
 indefinitely.
@@ -429,7 +318,7 @@ check whether a pair is already done. `--socket-timeout-secs` (default
 120, 0 disables) sets a process-wide `socket.setdefaulttimeout()` before
 the daemon starts, bounding every C-level socket read/write on the main
 thread. This is a per-operation timeout, not a total deadline for an
-upload or download — a transfer that's still making progress keeps
+upload or download. A transfer that's still making progress keeps
 resetting it and is never aborted mid-flight.
 
 ### Resume
@@ -438,34 +327,35 @@ Resume is layered, same as every other bench script:
 
 - **Row-level**: each pair's local shard
   (`<output-dir>/<dataset_id>/<modality>/predictions/<lang>/<competitor_id>.jsonl`)
-  is the same file `run_competitor_lang` uses everywhere else — the
-  `sample_id` scheme is the existing v2 index-prefixed one, so a killed
+  is the same file `run_competitor_lang` uses everywhere else. The
+  `sample_id` values are those of the benchmark scripts, so a killed
   process resumes mid-dataset by re-reading `done_samples()` from that file,
   no recomputation.
 - **Cross-host**: the first time a pair is touched, if there's no local
   shard yet, autorun downloads the already-published HF shard first
-  (`predictions/<lang>/<competitor_id>.jsonl` in the dataset's
-  `predictions_hf` repo) so one host never redoes samples another host in
-  the fleet already published. Disable with `--no-seed`.
+  (`predictions/<lang>/<competitor_id>.jsonl` in
+  `<hf-owner>/ovos-<modality>-bench-<dataset_id>`, with `-` for each `_` of
+  the modality) so one host never redoes samples another host in the fleet
+  already published. Disable with `--no-seed`.
 - **Pair/fighter state**: `<output-dir>/autorun_state.json` records which
   pairs are already complete and which fighters are quarantined (with their
-  retry timers — see below), so a restart doesn't have to re-stream an
+  retry timers, see below), so a restart doesn't have to re-stream an
   already-finished dataset just to rediscover there's nothing left to do.
 
 ### Quarantine
 
 A fighter whose plugin fails to load outright (missing deps, bad config,
 …), or whose samples fail with `--max-consecutive-error-batches` all-error
-batches in a row, is quarantined — but not forever. Each quarantine carries
+batches in a row, is quarantined, but not forever. Each quarantine carries
 an exponential backoff retry timer: 30 minutes after the first failure,
 doubling on each subsequent failure (60min, 2h, 4h, …), capped at 24h. When
 the timer expires the fighter is put back in rotation for one retry attempt
-automatically; if it fails again the backoff doubles and the cycle repeats.
+automatically. If it fails again the backoff doubles and the cycle repeats.
 This is what lets a weeks-long daemon recover from a transient blip
 (network hiccup fetching a model, a momentarily locked file) on its own
 instead of a fighter being quarantined for the rest of the process's
 lifetime after one bad attempt. Each quarantine event (initial failure or a
-failed retry) is logged once, at the moment it happens — never replayed
+failed retry) is logged once, at the moment it happens. It is not replayed
 every sweep while a fighter is still within its backoff window.
 
 ### Uploads
@@ -482,7 +372,7 @@ and `autorun_state.json` is saved before exit.
 
 ## Bounded runs (`--one-shot`)
 
-The forever-mode daemon above is a long-lived process. For one bounded run,
+The fleet runner is a long-lived process. For one bounded run,
 for example from a laptop, `runner.autorun` has a `--one-shot` mode:
 
 ```bash
@@ -494,21 +384,21 @@ Each run:
 
 1. enumerates every eligible `(fighter, dataset, lang)` pair (same
    eligibility rules as forever-mode), restricts the candidate list to the
-   lowest published-coverage tier (one HF listing per modality, same
-   presence signal as the queue generator and forever-mode's sweep
-   ordering — `--no-seed` disables this and falls back to picking across
-   every eligible pair), then **shuffles** what's left with a seeded RNG —
-   `--seed` makes the shuffle (and so the pick) reproducible; unset, it
+   lowest published-coverage tier (one HF file listing per prediction repo,
+   the same presence signal as the queue generator and forever-mode's sweep
+   ordering. `--no-seed` disables this and falls back to picking across
+   every eligible pair), then **shuffles** what's left with a seeded RNG.
+   `--seed` makes the shuffle (and so the pick) reproducible. Unset, it
    draws from entropy. Without the tier restriction, a fighter compatible
    with many datasets has more candidate pairs and so wins a uniform draw
-   more often than a fighter still at zero predictions;
+   more often than a fighter still at zero predictions.
 2. walks the shuffled list ONE candidate at a time and only THEN checks
    whether that one candidate is already complete (seeds its local shard
    from the published HF shard, compares sample ids already written
-   against the eval set's sample ids — no inference). This is a **lazy**
+   against the eval set's sample ids, with no inference). This is a **lazy**
    draw: discovery cost is proportional to how many candidates were looked
    at before landing on a usable one, never to the full size of the
-   registry. A check that fails to list the samples counts as incomplete;
+   registry. A check that fails to list the samples counts as incomplete.
 3. scores new samples for the pair it landed on, until either
    `--max-samples` is written or `--time-budget-secs` of wall-clock
    elapses. **The budget covers the WHOLE call**, not just inference: it's
@@ -526,24 +416,28 @@ Each run:
    upload=...` summary line per pair run, plus a totals line, and always
    exits 0. Two other outcomes get their own DISTINCT summary line, never
    conflated with each other or with a normal run:
-   - `one-shot: nothing to do — ...` — every eligible candidate was
-     checked and is genuinely complete;
+   - `one-shot: nothing to do — ...`: every candidate of the lowest-coverage
+     tier was checked and is complete. Pairs of a higher tier can still have
+     work. With `--no-seed`, or when the presence listing fails, the check
+     covers every eligible pair whose fighter is not in quarantine;
    - `one-shot: discovery-bound, 0 pairs drawn, N candidate(s) probed —
-     ran out of time-budget before finding a usable pair` — the deadline
+     ran out of time-budget before finding a usable pair`: the deadline
      elapsed while still walking candidates (a slow completeness check on
-     a huge dataset, or a very large registry with a short budget); this
-     is NOT the same as "nothing to do" — there might well be work left,
+     a huge dataset, or a very large registry with a short budget). This
+     is NOT the same as "nothing to do": there might well be work left,
      the run simply never got to look at all of it.
 
-**Resilience**: if the chosen fighter's plugin fails to load outright (a
-missing plugin package or system dependency, e.g. `espeak-ng`), the pair's
-fighter is quarantined exactly as in forever-mode and the shuffled walk
-continues onto the next candidate instead, up to `--max-attempts` (default
-3) real draws before that round gives up.
+**Resilience**: a fighter whose plugin package is not installed is left out
+before the draw. The log line holds `fighter(s) skipped: plugin not installed`.
+If the plugin of the chosen fighter fails to load (for example, a missing
+system dependency such as `espeak-ng`), the pair's fighter is quarantined
+exactly as in forever-mode and the shuffled walk continues onto the next
+candidate instead, up to `--max-attempts` (default 3) real draws before that
+round gives up.
 
 **Filters**: `--include`/`--exclude` (competitor id globs) and `--datasets`
 (dataset id globs) narrow the random pick to a subset instead of the full
-pool — e.g. `--include 'vosk-*' --datasets common-voice-*` populates a
+pool, for example `--include 'vosk-*' --datasets 'minds14-*'` populates a
 newly added fighter's or dataset's coverage.
 
 ---

@@ -1,5 +1,13 @@
 # Intent leagues
 
+<!-- agent-hint
+covers: the four intent leagues: how a fighter runs, the metrics, the datasets and the fairness rules
+source: runner/intent_bench.py, runner/intent_pipeline.py, arena/metrics.py, registry/schemas.py
+generated: no
+verify: python3 docs/check_examples.py
+see: ../leagues.md, ../datasets.md
+-->
+
 The four intent leagues share one task. A fighter reads one written
 utterance and names the intent it belongs to, or names nothing when the
 utterance is out of scope. Where the corpus annotates slots, the fighter also
@@ -117,7 +125,7 @@ in-distribution. `paraphrase`, `far_ood`, `asr_noise` and `typos` enter the
 ranked metric. The train and test splits are separate at the template level,
 so no test row is an expansion of a training template.
 [Methodology](../methodology.md#traintest-separation-in-the-intent-corpora)
-gives the check behind that claim.
+states the rule behind that claim.
 
 The confidence interval on the board is a seeded bootstrap of the primary
 metric: 1000 rounds, seed 0, over the 0/1 correctness of the rows that
@@ -195,7 +203,7 @@ test.
 - On a corpus with one plain `test` bucket, `generalization_accuracy` is
   plain accuracy. Its guarantee is the train and test split of that corpus.
 - `ovos-intents-v5` labels follow the skill intent names of its source tag.
-  An offline head trained on older labels scores a renamed label as a miss.
+  An offline head trained on other label names scores those labels as misses.
 
 ---
 [← Leagues](../leagues.md) · [Home](../index.md) · [Wake word →](wake_word.md)

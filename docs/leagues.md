@@ -1,5 +1,13 @@
 # Leagues
 
+<!-- agent-hint
+covers: the nine leagues, their primary metrics, the sample floors, the ELO seed and the rank badges
+source: arena/models.py, arena/metrics.py, arena/assembler.py, arena/badges.py, arena/ww_listing.py
+generated: no
+verify: python3 docs/check_examples.py
+see: index.md, rating.md
+-->
+
 A league is one competition. It has its own datasets, its own prediction rows
 and its own benchmark board for each dataset and language. Each league has a
 page that defines its task and its metrics exactly as
@@ -78,8 +86,6 @@ seed is an objective cross-check beside them.
 
 [Rating](rating.md) gives every rule and parameter.
 [Methodology](methodology.md#how-auto-battles-are-decided) tells why.
-
-Media-classification and agent-plugin leagues are planned for later.
 
 ## Rank badges
 

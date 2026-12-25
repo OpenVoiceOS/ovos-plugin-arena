@@ -1,5 +1,13 @@
 # Architecture
 
+<!-- agent-hint
+covers: the data flow from the registry to the site, the vote path and every workflow
+source: .github/workflows, arena/cli.py, arena/predictions.py, arena/assembler.py, runner/autorun.py
+generated: no
+verify: python3 docs/check_examples.py
+see: rating.md, operations.md
+-->
+
 The arena has no server and no database. Git holds the registry and the
 published boards. Hugging Face holds the prediction rows. GitHub issues hold
 the votes. GitHub Actions turns them into JSON files, and GitHub Pages
@@ -129,7 +137,7 @@ It then works one language at a time:
 When a league has no rows at all, the leg ends without a change.
 
 The `commit` job then joins the legs. It runs `prune-data`, which deletes
-board, pool, seed and ladder files that the registry no longer produces. It
+board, pool, seed and ladder files that the registry does not produce. It
 runs `tally` once more, so the ladders come from the merged seeds. The step
 passes no `--repo`, but `--repo` defaults to `$GITHUB_REPOSITORY`, so `tally`
 still calls `gh issue list`. The step sets no `GH_TOKEN`, the call fails,
@@ -173,7 +181,7 @@ the result with the published ladders.
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `assemble.yml` | Daily at 03:00 UTC<br>manual, with input `max_battles` (default 200) | One `assemble` leg per league family, then one `commit` job: prune, replay, export the index, the bestiary and the evidence, merge the summaries, alarm, commit the data to `dev`. |
-| `tally.yml` | Hourly at minute 17<br>manual | Records vote issues, rebuilds the ladders, writes the index, commits the data to `dev`, closes the processed issues. |
+| `tally.yml` | Hourly at minute 17<br>manual | Records vote issues, rebuilds the ladders, closes the processed issues, writes the index, commits the data to `dev`. |
 | `replay-proof.yml` | After each `Assemble battles` or `Tally votes` run that succeeds<br>each push to `dev`<br>daily at 05:11 UTC<br>manual | Runs `verify-replay` on the tip of `dev`. On a push that changes `arena/metrics.py`, `arena/assembler.py` or `arena/cli.py`, it skips, because the committed boards still come from the old logic. It warns when the proof counts no human vote. |
 | `pages.yml` | Push to `dev` that changes `frontend-static/**` or the workflow<br>after each `Assemble battles` or `Tally votes` run<br>manual | Builds the site with `npm run build`, runs an accessibility check that does not block, and deploys to Pages. The deploy job skips on a private repository. |
 | `publish-sample-sets.yml` | Weekly, Sunday 04:30 UTC<br>manual, with an optional dataset glob | Runs `python -m runner.publish_sample_set --upload --skip-existing`, which publishes `sample_sets/<ll_RR>.json` for each eval dataset with a `sample_policy`. Needs the `HF_TOKEN` secret. |
@@ -200,7 +208,6 @@ touch only `frontend-static/public/data/`.
   depend on the order of the votes. `replay-proof.yml` checks the ladders
   on each data change.
 - **Anybody can repeat a row.** The runner is the code in this repository.
-  A benchmark notebook pins one commit of it.
   [Reproduce a row](reproduce-a-row.md) gives the steps.
 
 ---

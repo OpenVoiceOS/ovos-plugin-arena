@@ -1,5 +1,13 @@
 # VAD league (`vad`)
 
+<!-- agent-hint
+covers: how a VAD fighter runs, the row fields, the metrics, the datasets and the known limits
+source: runner/vad_bench.py, runner/audio_io.py, arena/metrics.py, benchmarks/vad_speech.py, registry/competitors/vad
+generated: no
+verify: python3 docs/check_examples.py
+see: ../leagues.md, wake_word.md
+-->
+
 The VAD league measures one decision per clip. A clip either holds speech
 (a positive) or does not (a negative). The fighter must report speech on the
 positives and stay silent on music, noise and environmental sound. Both
@@ -33,30 +41,18 @@ error counts as silent, and the runner logs it at debug level. The engine
 uses its own threshold. The arena records only the decision and the latency.
 
 The league registers each engine once, at its own reference threshold. A
-threshold variant is one more point on the same engine's curve. The
-silero-vad and webrtcvad variants agreed with their default on 91 to 98
-percent of clips.
-`noise-vad` runs the plugin's `threshold` method. Under the shipped `all`
+threshold variant is one more point on the same engine's curve. `noise-vad` runs the plugin's `threshold` method. Under the shipped `all`
 method, the plugin compares each frame with the loudest frame since
 `reset()`, and the runner resets the engine before every clip. The first
 frame of every clip would then count as speech. A fighter with an empty
 `langs` list runs on every language, and the VAD fighters leave the list
 empty.
 
-A row looks like this. It is the first row of a 4-clip smoke run of
-`silero-vad` on `speech-vs-nonspeech-en-US`, with the `hw` block and
-`created_at` left out:
-
-```json
-{"competitor_id": "silero-vad", "sample_id": "speech/602ba55abb1e6d0fbce92065.wav",
- "dataset_id": "speech-vs-nonspeech-en-US",
- "dataset_revision": "40ce77cb32a384e4d50a568e1ec39ac804019d33",
- "lang": "en-US", "modality": "vad", "plugin_id": "ovos-vad-plugin-silero",
- "plugin_version": "ovos-vad-plugin-silero==0.1.5a1",
- "runner_version": "ovos-plugin-arena==0.1.0a1",
- "label": "speech", "prediction": "speech", "audio_url": null,
- "latency_ms": 17.55, "elapsed_ms": 17.59, "peak_rss_mb": null}
-```
+A row holds `competitor_id`, `sample_id`, `dataset_id`, `dataset_revision`,
+`lang`, `modality`, `plugin_id`, `plugin_version`, `runner_version`,
+`created_at`, `label`, `prediction`, `audio_url`, `latency_ms` and the
+performance columns
+([Predictions](../predictions.md)).
 
 `label` is `speech` or `non_speech`. `prediction` is `speech` or `silence`.
 A clip from a parquet corpus has no stable URL, so its `audio_url` is `null`.
@@ -74,8 +70,8 @@ python benchmarks/vad_speech.py --competitors silero-vad --max-samples 4 \
 
 The rows go to
 `predictions/speech-vs-nonspeech-en-US/vad/predictions/en-US/silero-vad.jsonl`.
-When the plugin is not installed, the script logs
-`plugin ovos-vad-plugin-silero is not installed — skipping` and exits 0.
+When the plugin is not installed, the script logs an error for the fighter,
+skips it and exits 0.
 `--upload` publishes the rows to `OpenVoiceOS/ovos-vad-bench-<dataset_id>`.
 [Benchmarks](../benchmarks.md) gives every flag.
 

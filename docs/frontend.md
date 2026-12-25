@@ -1,5 +1,13 @@
 # Frontend
 
+<!-- agent-hint
+covers: the site pages, the data files they read, the vote link, build, checks and deploy
+source: frontend-static/package.json, frontend-static/astro.config.mjs, frontend-static/src, frontend-static/scripts, arena/cli.py, .github/workflows/pages.yml
+generated: no
+verify: python3 docs/check_examples.py
+see: site-tour.md, operations.md
+-->
+
 The arena site is a static [Astro](https://astro.build) site in
 `frontend-static/`. It has no server. Each page is a static HTML file, and a
 browser script on the page reads JSON files from `data/`. The `arena.cli`
@@ -24,7 +32,7 @@ renders only the page frame at build time.
 | `/` | `index.astro` | The home page. It counts benchmark boards, languages and open battles from `index.json`, and shows the human and auto-battle split of all ratings. |
 | `/leaderboard/` | `leaderboard/index.astro` | The standings. One tab per league in `index.json` `leagues`. Each tab shows the ELO ladder of the battle group and language, and the benchmark boards of the league, with the unranked entries hidden behind a count. The wake word tabs list the phrases first. |
 | `/pareto/` | `pareto/index.astro` | Cost against quality. For a benchmark board, it plots the primary metric against a cost such as `peak_rss_mb`, and marks the Pareto frontier. A tolerance slider picks the cheapest fighter within a margin of the best score. |
-| `/matchups/` | `matchups/index.astro` | Head-to-head heatmaps per league: win rates from human votes, or score deltas from the benchmark boards. |
+| `/matchups/` | `matchups/index.astro` | Head-to-head heatmaps per league: win rates from decided battles (the benchmark-seeded battles of the pools plus the counted human votes), or results from the benchmark boards (the score difference on one dataset, or wins across all datasets). |
 | `/battle/` | `battle/index.astro` | The blind A/B battle. It shows two outputs for one input without the fighter names. A vote opens a pre-filled GitHub issue. |
 | `/vote/` | `vote/index.astro` | The free vote. The voter picks two fighters by name and says which one they prefer. On the wake word league, the second fighter must listen for the same phrase as the first. |
 | `/fighters/` | `fighters/index.astro` | The fighter roster, per league, with rank, types and configuration. |
@@ -149,11 +157,11 @@ uses Node 24.
 `npm run dev` starts the development server, which rebuilds a page when you
 change its source.
 
-Two variables change the base URL. Set them before `npm run build`:
+These variables configure the build. Set them before `npm run build`:
 
 | Variable | Default | Use |
 |---|---|---|
-| `ASTRO_SITE` | `https://openvoiceos.github.io` | The site origin, for canonical links and the sitemap. |
+| `ASTRO_SITE` | `https://openvoiceos.github.io` | The site origin, for canonical links. `public/sitemap.xml` and `public/robots.txt` hold fixed URLs, so a fork edits them by hand. |
 | `ASTRO_BASE` | `/ovos-plugin-arena` | The path prefix of every page and data file. Use `/` to serve from the root. |
 | `VITE_GITHUB_REPO` | `OpenVoiceOS/ovos-plugin-arena` | The repository that receives vote issues. A fork sets its own. |
 

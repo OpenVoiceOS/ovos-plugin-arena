@@ -1,12 +1,21 @@
 # Glossary
 
+<!-- agent-hint
+covers: the terms of the arena and the file or field that defines each one
+source: arena/assembler.py, arena/models.py, arena/badges.py, arena/fraud.py, registry/schemas.py
+generated: no
+verify: python3 docs/check_examples.py
+see: rating.md, faq.md
+-->
+
 The terms of the arena, in alphabetical order. Each entry names the file or
 field that defines the term.
 
 **auto-battle** (auto vote). A battle that the benchmark rows decide, with no
 voter. `arena.assembler.seed_elo` makes one for each sample where the
-primary metric picks a winner. It carries a quarter of the weight of a
-human vote, and the total weight of one fighter pair is capped. See
+benchmark metric picks a winner and the fighter pair passes the significance
+test. It carries a quarter of the weight of a human vote, and the total weight
+of one fighter pair is capped. See
 [Rating](rating.md#auto-battles-and-the-seed).
 
 **badge.** An SVG file at `data/badges/<group>/<competitor_id>.svg` that shows the
@@ -62,8 +71,9 @@ trained model whose plugin is not `ovos-ww-plugin-wakeforge` (WakeHuBERT).
 
 **fighter** (competitor). One plugin with one config that a user can ship:
 one JSON file in `registry/competitors/<league>/`. The same plugin with
-another model or threshold is another fighter. Boards, battles and ladders
-key on `competitor_id`.
+another model is another fighter. In the wake word and VAD leagues, another
+threshold is not another fighter. Boards, battles and ladders key on
+`competitor_id`.
 
 **free-form battle.** A battle with no sample. A voter who tested two
 plugins outside the arena says which one they prefer. The pool is
@@ -107,8 +117,8 @@ one dataset: `OpenVoiceOS/ovos-<league>-bench-<dataset_id>`, named in the
 `predictions_hf` field. See [Predictions](predictions.md).
 
 **prediction row** (row). One line of a prediction file: the output of one
-fighter for one sample, with its reference and timing. `runner/schema.py`
-and `arena.models.PredictionRow` define it.
+fighter for one sample, with its reference and timing.
+`arena.models.PredictionRow` defines it.
 
 **primary metric.** The metric that sorts a board and decides the
 auto-battles. `arena.metrics.PRIMARY_METRIC` holds the default per league,
@@ -159,8 +169,10 @@ from more than one plugin version. `plugin_versions` lists them.
 **vote.** A GitHub issue with the title `vote|<battle_id>|<choice>` and the
 label `vote`. The choice is `a`, `b`, `tie` or `both_wrong`.
 
-**vote audit.** `vote-audit.json`: the count of counted votes, and every
-discarded or down-weighted vote with its reason.
+**vote audit.** `vote-audit.json`: the count of counted votes, the discarded
+votes with their reasons, and the down-weighted votes with their weights. It
+lists every discard except an invalid title and a repeat vote on the same
+battle.
 
 **vote record.** `votes.jsonl`: every vote issue as it was first seen, one
 line per issue. `tally` appends to it and never rewrites a line.
@@ -173,4 +185,4 @@ rows, so a fighter is scored and battles only on the sets of its own
 phrase.
 
 ---
-[← FAQ](faq.md) · [Home](index.md)
+[← FAQ](faq.md) · [Home](index.md) · [Datasets →](datasets.md)

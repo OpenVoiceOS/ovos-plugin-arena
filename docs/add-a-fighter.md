@@ -1,11 +1,19 @@
 # Add a fighter
 
-A fighter (competitor) is one plugin configuration that a user could paste
-into `mycroft.conf` and run. The same plugin with another model, another
-threshold or another language is another fighter, in its own file. To put
-your OVOS plugin on the boards, add one JSON file per configuration to the
-registry and open a pull request. Once a fighter has published prediction
-rows, it appears on the boards and earns an
+<!-- agent-hint
+covers: the competitor file, its fields, the registry check, how a fighter reaches the boards, and a FLEURS STT dataset
+source: registry/schemas.py, registry/loaders.py, registry/competitors, runner/ww_bench.py, runner/vad_bench.py, scripts/gen_ww_model_fighters.py, scripts/gen_ww_fewshot_fighters.py
+generated: no
+verify: python3 docs/check_examples.py
+see: registry.md, benchmarks.md
+-->
+
+A fighter (competitor) is one plugin configuration that a user can paste into
+`mycroft.conf` and run. The same plugin with another model or another language
+is another fighter, in its own file. In the wake word and VAD leagues, another
+threshold is not another fighter. To put your OVOS plugin on the boards, add
+one JSON file per configuration to the registry and open a pull request. When a
+fighter has published prediction rows, it appears on the boards and earns an
 [embeddable rank badge](leagues.md#rank-badges).
 
 ## 1. Write the competitor file
@@ -127,8 +135,10 @@ file. The whole cascade is the configuration a user ships.
   "config": {
     "intents": {
       "pipeline": ["ovos-padatious-pipeline-plugin-medium"],
-      "ovos-padatious-pipeline-plugin-medium": {
-        "fuzz": true
+      "ovos-padatious-pipeline-plugin": {
+        "conf_high": 0.95,
+        "conf_med": 0.8,
+        "conf_low": 0.5
       }
     }
   },
@@ -141,6 +151,8 @@ file. The whole cascade is the configuration a user ships.
   "description": "Federated per-intent neural matcher trained on the intent templates."
 }
 ```
+
+The key of a config block is the plugin id without the tier.
 
 ### Example: a wake word fighter
 
@@ -211,10 +223,18 @@ again nested under the module's own key inside `listener.VAD`, e.g.:
 }
 ```
 
-This is not copy-paste residue. The listener's VAD manager reads the flat key
-(the value a user pastes straight into `mycroft.conf`), and the plugin itself
-reads the nested key. Both copies must stay in sync when you add or edit a
-VAD fighter. Do not deduplicate them.
+The two copies serve two readers. The benchmark adapter
+(`runner/vad_bench.py`) gives the plugin the flat `listener.VAD` section. The
+OVOS VAD factory on a device gives the plugin the nested block. Keep both
+copies the same when you add or edit a VAD fighter.
+
+### Note: conventions for some families
+
+- A language-pinned STT plugin with one checkpoint per language has one
+  fighter per language. Boards are keyed by language.
+- A `jurebes` fighter sets `"exact_match": false`, so that the classifier
+  under test answers, not a lookup of the training utterances.
+- A wake word fighter with a VAD gate has `vad-gated` in `types`.
 
 ### Note: few-shot wake-word fighters name their recordings
 
@@ -249,8 +269,7 @@ model of the model-based wake-word plugins: every WakeHuBERT model in
 `OpenVoiceOS/wakehubert-wakewords` (batch and streaming), the five Precise ONNX
 models for hey mycroft (default and Mark 1), hey robin, marvin and sheila, every ESPHome microWakeWord model
 and every pretrained openWakeWord model, when a wake-word test set of its phrase
-exists. The other Precise ONNX models are mostly single-speaker personal models.
-It leaves an existing fighter file as it is. Then it gives every wake-word
+exists. It leaves an existing fighter file as it is. Then it gives every wake-word
 fighter the `stream` capability, so it runs on the false wake-up boards.
 Both generators run from the repository root with `PYTHONPATH=.`.
 
@@ -269,7 +288,7 @@ the phrase sets `positives_dir` to that folder, as `sam-wake-word` does
 | `langs` | recommended | Full BCP-47 tags the fighter supports. The arena uses them to pair the fighter with datasets. An empty list means every language. |
 | `training_regime` | for intent | `zero_shot`, `online` or `offline`. It must match the fighter's stages. |
 | `label_set` | for offline intent | The dataset ids whose labels the pretrained artefact can emit. The fighter runs on those corpora only. |
-| `model_revision` | for offline intent | The model commit the runner downloads and stamps on every row. |
+| `model_revision` | optional | The model commit the runner downloads and stamps on every row. |
 | `trained_on` | when it applies | The dataset ids whose recordings were in the fighter's training data. The fighter is never scored on them. |
 | `capabilities` | wake word | `["clip"]` (the default) or `["clip", "stream"]`. Only `stream` fighters run in `ww_stream`. |
 | `alias` | optional | Legacy `plugin_id` values from rows made before the registry, mapped to this fighter on ingest. |
@@ -288,14 +307,11 @@ python -m arena.cli validate-registry --registry registry
 python -m pytest -q tests/test_registry.py tests/test_add_a_fighter_guide.py
 ```
 
-`validate-registry` is the check CI runs on every push. It validates every
+`unit_tests.yml` runs `validate-registry` on every pull request. It validates every
 file in `registry/` against the schema, and it checks the references between
 files: a `label_set`, `trained_on`, `samples_from` or `negatives_dataset_ids`
-entry must name a registered dataset. A clean registry prints:
-
-```
-INFO  Registry OK — every competitor/dataset file validated cleanly.
-```
+entry must name a registered dataset. A clean registry logs `Registry OK` and
+exits 0.
 
 ## 4. How a merged fighter gets onto the boards
 
@@ -307,26 +323,44 @@ boards. They come from one of these paths:
   eligible `(fighter, dataset, lang)` pair. It needs no queue file. A new
   fighter joins the rotation on the next sweep. See [Runner](runner.md).
 - **False wake-ups** (`ww_stream`): the fleet runner does not run this
-  league. Run `benchmarks/ww_stream.py`, or the wake word benchmark notebook
-  with `RUN_STREAM = True`. See [Benchmarks](benchmarks.md).
+  league. Run `benchmarks/ww_stream.py`. See [Benchmarks](benchmarks.md).
 - **Intent leagues**: the fleet runner does not run them. A benchmark script
-  (`benchmarks/intent_*.py`) or the intent benchmark notebook reads every
-  eligible fighter from the registry. See [Benchmarks](benchmarks.md).
+  (`benchmarks/intent_*.py`) reads every eligible fighter from the registry.
+  See [Benchmarks](benchmarks.md).
 
 A run with `--upload` publishes the rows to the prediction repo of the
 dataset. Then:
 
 1. `assemble.yml` runs daily (or `python -m arena.cli assemble` locally). It
-   adds the fighter to the benchmark board, and puts it in the blind battle
-   pools against every other fighter of the same battle group and language.
+   adds the fighter to the benchmark board, and pairs it with the other
+   fighters of the same battle group and language for the blind battle pools.
+   A pool holds at most 200 battles. When a group has more than 200 pairs,
+   the pool does not hold every pair.
 2. `pages.yml` builds the site from the new data and deploys it. The fighter
    gets a card at `/fighter/<competitor_id>` and an entry on the benchmark
-   board. It gets an ELO rating once its auto-battles seed one.
+   board. It enters the ELO ladder of its battle group and language, and
+   auto-battles move its rating.
 3. Each `tally` run writes its [rank badge](leagues.md#rank-badges).
 
-A fighter needs no human vote to appear on a benchmark board. To get an ELO
-rating, it needs at least one auto-battle against another fighter of the same
-battle group and language (§4 R5, [SPECIFICATION.md](SPECIFICATION.md)).
+A fighter needs no human vote to appear on a benchmark board or on an ELO
+ladder. To enter the ladder, its rows must pass the
+[pool filters](rating.md#human-battle-pool). A fighter with no battle has a
+sequential ELO of 1200. Its Bradley-Terry rating
+ranks the ladder, and that rating can differ from 1200, because the scale
+centres on the mean of the ladder ([Rating](rating.md#bradley-terry-rating)).
+Auto-battles and human votes move both ratings (§4 R5,
+[SPECIFICATION.md](SPECIFICATION.md)).
+
+## 5. Add an STT dataset from FLEURS
+
+A language with fighters and no test set needs a dataset entry. `google/fleurs`
+has one config per language, so a JSON file is enough. Copy
+`registry/datasets/stt/fleurs-ca-ES.json` to
+`registry/datasets/stt/fleurs-<lang>.json`. Change `dataset_id`,
+`display_name`, `source.subset`, `lang`, `predictions_hf` and the `summary`.
+Then run the fighters with
+`python benchmarks/stt_fleurs.py --dataset fleurs-<lang> --upload`. The board
+appears after the next assemble run.
 
 ---
 [← Local testing](local-testing.md) · [Home](index.md) · [Runner →](runner.md)

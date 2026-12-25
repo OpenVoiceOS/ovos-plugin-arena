@@ -1,5 +1,13 @@
 # TTS league (`tts`)
 
+<!-- agent-hint
+covers: how a TTS fighter runs, the pinned judges, intelligibility, the metrics, the seed and the known limits
+source: runner/tts_bench.py, runner/asr_judges.py, runner/rescore_tts.py, arena/metrics.py, arena/rover.py
+generated: no
+verify: python3 docs/check_examples.py
+see: ../methodology.md, ../leagues.md
+-->
+
 The TTS league measures how a fighter speaks a written prompt. A prompt has
 no single correct waveform, so the league has no gold reference. It uses two
 signals:
@@ -48,7 +56,7 @@ schema has no fixed field for them. `audio_secs` is the length of the clip.
 `prediction: null`, `audio_url: null` and `extras.synthesis_error`. It carries
 no UTMOS score. When the language has an ASR judge, the row records
 `intelligibility_wer` and `intelligibility_cer` of 1.0, the worst value.
-A judge that fails on a rendered clip also gives 1.0, with
+An ASR judge that fails on a rendered clip also gives 1.0, with
 `extras.intelligibility_error`. A failed SIGMOS, DNSMOS or NISQA judge only
 leaves its own keys out.
 
@@ -62,15 +70,8 @@ score the clip as usual.
 ## Run it
 
 `benchmarks/tts_intents_prompts.py` runs the league. Its default dataset is
-`intents-for-eval-prompts`:
-
-```
-usage: tts_intents_prompts.py [-h] [--dataset DATASET]
-                              [--competitors COMPETITORS] [--langs LANGS]
-                              [--max-samples MAX_SAMPLES]
-                              [--output-dir OUTPUT_DIR] [--upload]
-                              [--hf-owner HF_OWNER]
-```
+`intents-for-eval-prompts`. It takes `--dataset`, `--competitors`, `--langs`,
+`--max-samples`, `--output-dir`, `--upload` and `--hf-owner`.
 
 The rows go to
 `<output-dir>/<dataset_id>/tts/predictions/<lang>/<competitor_id>.jsonl`, and
@@ -80,13 +81,18 @@ to `OpenVoiceOS/ovos-tts-bench-<dataset_id>`.
 `python -m runner.rescore_tts --dataset-id <id>` adds missing SIGMOS, DNSMOS
 and NISQA scores to published rows from the stored clips, with no new
 synthesis. With `--rejudge-intelligibility` it also runs the full judge panel
-on rows that a single judge scored. It skips a row with no `audio_url`, and
-it adds no quality scores to a row with `silent_audio: true`.
+on three kinds of row: a row that a single judge scored, a row whose stored
+judge is not the one its language resolves to, and a row marked
+`not_available` whose language has a judge. A single-judge row of a language
+with no judge, scored by `whisper-base` or by no judge, becomes
+`not_available` instead. It skips a row with no `audio_url`, and it adds no
+quality scores to a row with `silent_audio: true`.
 
 ## The judges
 
-Every judge is pinned. The row records the judge and its revision beside each
-score.
+The four judges below are pinned to a commit. The row records the judge and its
+revision beside each score. The ASR judges of the intelligibility check record
+a revision but do not enforce it (see [Known limits](#known-limits)).
 
 | Judge | Model repo | What it scores | Row keys |
 |---|---|---|---|
@@ -258,8 +264,10 @@ for TTS, so every board entry is marked `sample_set: "unmanaged"`.
 **The same prompts for every fighter.** Every fighter of a language reads
 the same prompt file, in the same order.
 
-**Pinned judges.** Each judge is a fixed model commit, and every row records
-it. A score from another judge revision is visible as such.
+**Recorded judges.** Each UTMOS, SIGMOS, DNSMOS and NISQA judge is a fixed
+model commit. An ASR judge loads the current model of its repo
+([Known limits](#known-limits)). A row records a revision for each judge that
+scored it.
 
 **One recogniser per language.** A board that mixes primary intelligibility
 judges warns, and pairs with different judges give no intelligibility
@@ -284,7 +292,9 @@ on naturalness alone, and the row says so.
   the known biases.
 - **Judge revisions are recorded, not enforced.** `onnx_asr.load_model` has
   no revision argument. It loads the current model of the Hub repo. The
-  revision on the row is the commit pinned when the judge was chosen.
+  revision on the row is the commit that this repo pins for the judge. For an
+  ASR judge with no pinned commit, it is `main` or the version of
+  `ovos-stt-plugin-onnx-asr`.
 - **A panel member can be weak.** `whisper-base` is in every panel. On a
   language it transcribes poorly, it lowers the agreement of every clip
   alike.

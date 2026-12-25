@@ -1,5 +1,13 @@
 # STT league (`stt`)
 
+<!-- agent-hint
+covers: how an STT fighter runs, the WER formulas, the text normaliser, the datasets and the known limits
+source: runner/stt_bench.py, arena/metrics.py, runner/audio_io.py, benchmarks/stt_minds14.py
+generated: no
+verify: python3 docs/check_examples.py
+see: ../leagues.md, ../datasets.md
+-->
+
 The STT league measures how well a fighter transcribes a spoken clip. Each
 row is one clip with a gold transcript. The scorer compares the fighter's
 text with the gold text word by word. The board ranks on the mean word error
@@ -52,14 +60,8 @@ than N rows.
 
 Each STT corpus family has its own script in `benchmarks/`, for example
 `stt_minds14.py`, `stt_fleurs.py`, `stt_voxpopuli.py` and `stt_mls.py`.
-They share one set of flags:
-
-```
-usage: stt_minds14.py [-h] [--dataset DATASET] [--competitors COMPETITORS]
-                      [--langs LANGS] [--max-samples MAX_SAMPLES]
-                      [--output-dir OUTPUT_DIR] [--upload]
-                      [--hf-owner HF_OWNER]
-```
+Every script takes `--dataset`, `--competitors`, `--langs`, `--max-samples`,
+`--output-dir`, `--upload` and `--hf-owner`.
 
 The run writes rows to
 `<output-dir>/<dataset_id>/stt/predictions/<lang>/<competitor_id>.jsonl`.

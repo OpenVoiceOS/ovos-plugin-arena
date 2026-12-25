@@ -1,5 +1,13 @@
 # Wake word league (`wake_word`)
 
+<!-- agent-hint
+covers: how a wake word fighter runs, the metrics, the clip sets, the fairness rules and which boards the site lists
+source: runner/ww_bench.py, runner/audio_io.py, arena/metrics.py, arena/ww_listing.py, scripts/publish_ww_stream_bench.py
+generated: no
+verify: python3 docs/check_examples.py
+see: ww_stream.md, ../datasets.md
+-->
+
 The wake word league measures one decision per clip. A clip either holds the
 wake phrase (a positive) or does not (a negative). The fighter must fire on
 the positives and stay silent on the negatives. Each clip is short, so this
@@ -138,8 +146,7 @@ and the fleet runner never schedules them. Examples:
 
 - The Precise ONNX fighters run five models: hey mycroft (the default
   model and the Mark 1 model), hey robin, marvin and sheila. They list no set, because their training data is not a
-  registered eval corpus. The other published Precise models are mostly
-  single-speaker personal models, and the registry holds no fighter for them.
+  registered eval corpus.
 - Every English WakeHuBERT fighter (`ovos-ww-plugin-wakeforge`) lists the
   `tigregotico-*` set of its phrase. When its model card names the whole
   repo, it also lists the `synthetic-wakewords-*` set of the phrase.
@@ -219,13 +226,12 @@ reads: the most positives that any one fighter scored.
 
 ## Known limits
 
-- **WakeHuBERT false accept rates on clip boards are optimistic.** The shared
-  negative pool holds `not-wake-words-speech-en`, `ESC-50`,
-  `public_domain_sounds_3secs`, `FMA_3secs` and `ambient_noises`. The
-  wakeforge trainer, which makes the WakeHuBERT models, uses these corpora as
-  training negatives by default. A WakeHuBERT fighter has therefore heard
-  many clip-board negatives in training. The `ww-negatives-<lang>` false wake
-  up boards of the [false wake-up league](ww_stream.md) use none of these
+- **WakeHuBERT false accept rates on clip boards can be optimistic.** The
+  shared negative pool holds `ESC-50`, `public_domain_sounds_3secs` and
+  `FMA_3secs`, which are default negative pools of the wakeforge trainer that
+  makes the WakeHuBERT models. It also holds `not-wake-words-speech-en`, a
+  source that a fighter trained on. The `ww-negatives-<lang>` false wake-up
+  boards of the [false wake-up league](ww_stream.md) use none of these
   sources. Use those boards to compare false wake-ups.
 - **A script run can hold cross-phrase rows.** A benchmark script runs
   every fighter it is given. Name the fighters of the set's phrase with

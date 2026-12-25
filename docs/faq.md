@@ -1,5 +1,13 @@
 # FAQ and troubleshooting
 
+<!-- agent-hint
+covers: benchmark, board, site, vote, replay and registry problems with their causes and fixes
+source: runner/media_bench.py, runner/intent_bench.py, arena/metrics.py, arena/predictions.py, arena/cli.py, arena/fraud.py, arena/ww_listing.py, registry/loaders.py
+generated: no
+verify: python3 docs/check_examples.py
+see: glossary.md, operations.md
+-->
+
 Each answer names the code that causes the behaviour and tells what to do.
 Most answers start from a log line or a field in a published file. Search
 for the quoted text.
@@ -20,8 +28,9 @@ fighter that fails the check writes no rows. The run ends with
 `fighter(s) skipped: plugin not installed`.
 
 To fix it, install the plugin into the same environment as the arena. The
-arena does not install plugins. The `audio` extra installs only the decode
-stack and the scoring models.
+arena does not install the plugins it measures, except the ones that an extra
+names. The `audio` extra holds `ovos-stt-plugin-onnx-asr` and
+`ovos-padatious`.
 
 ### The log says "plugin not found"
 
@@ -53,8 +62,8 @@ name) in the same pull request.
 The intent runner cannot probe an intent plugin before it loads it:
 `plugin_is_installed` knows no OPM group for the intent leagues and returns
 true. A missing engine package then fails at `importlib.import_module` in
-`runner/intent_pipeline.py`. The cell logs the traceback, writes no rows,
-and the run goes on with the next cell. Install the distribution that
+`runner/intent_pipeline.py`. The cell prints the traceback and writes no
+rows, and the run goes on with the next cell. Install the distribution that
 `ENGINE_REGISTRY` names for the engine.
 
 ### The log says "Skipping ... needs keyword training data this benchmark does not provide"
@@ -144,6 +153,7 @@ The entry is unranked. `arena/metrics.py` `build_benchmark_board` sets
 |---|---|---|
 | `too_few_samples` | The primary metric rests on fewer than 30 rows (`MIN_BOARD_SAMPLES`). On a false wake-up board, the entry has less than 4 h of negative audio (`MIN_NEGATIVES_BOARD_HOURS`). | Run more samples. Do not cap the run with a small `--max-samples`. |
 | `one_class` | On a wake word or VAD board, the entry has no positives or no negatives, so `error_rate` measures one error type. | Run the fighter over both classes of the set. |
+| `over_budget` | On a stream set with wake word onsets only, the entry catches no wake word within 1 false wake-up per hour (`TARGET_FA_PER_HOUR`). | Use a fighter or a model that wakes less often on the audio without the phrase. |
 | `sample_set_partial` | The entry covers less than 90% of the published sample-set manifest. | Run the fighter again with the policy cap, so it covers the manifest. |
 | `no <metric>` | The run scored rows, but none is in the population of the primary metric. Example: every intent row is in an in-distribution bucket. | Check the bucket roles of the dataset. |
 | `run failed` | No row was scored. | Read the runner log of that fighter. |
@@ -221,23 +231,24 @@ index lists.
 
 `tally` writes the badges. A badge changes only after a tally run and the
 Pages deploy that follows it. `_prune_stale_badges` in `arena/cli.py`
-deletes the badge of a fighter that the registry no longer holds, but only in
-a folder whose name is a league: it compares `badges/<folder>/` with the
+deletes the badge of a fighter that the registry does not hold, but only in a
+folder whose name is a league. It compares `badges/<folder>/` with the
 fighters of the league of that name. Badges sit in battle-group folders, and
 no league is named `intent`, so the badge of a removed intent fighter stays
-in `badges/intent/`. This is a known limit.
+in `badges/intent/`.
 
 ## Votes
 
 ### My vote was recorded but did not count
 
-The `tally` workflow closes each vote issue with a comment. A vote that did
-not count names its reason in the comment and in `vote-audit.json`
-(`discarded`):
+The `tally` workflow closes each vote issue with a comment. The comment tells
+why a vote did not count. `vote-audit.json` (`discarded`) lists each discard
+with one of these reasons. It does not list an invalid title or a repeat vote
+on the same battle.
 
 | Reason | Rule |
 |---|---|
-| `daily_vote_cap_exceeded` | More than 50 votes by one voter in one league on one UTC day (`arena/fraud.py` `DAILY_VOTE_CAP`). The later votes of that day are discarded. |
+| `daily_vote_cap_exceeded` | More than 50 votes by one voter in one battle group on one UTC day (`arena/fraud.py` `DAILY_VOTE_CAP`). The later votes of that day are discarded. |
 | `account_too_new` | The GitHub account was less than 7 days old when the vote was cast (`NEW_ACCOUNT_MIN_DAYS`). The account age is fetched once at ingest and kept in `voter-age-cache.json`. |
 | `battle_not_in_pool` | The battle id in the title is in no battle pool at ingest. |
 | `competitor_retired` | One of the two fighters has left the ladder of that league and language. |
